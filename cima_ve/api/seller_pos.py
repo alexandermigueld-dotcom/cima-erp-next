@@ -408,6 +408,15 @@ def search_customers(query: str = "", limit: int = 20) -> list[dict]:
             limit_page_length=limit,
         )
 
+    exact_name = frappe.db.exists("Customer", q)
+    if exact_name:
+        return frappe.get_list(
+            "Customer",
+            filters={"name": exact_name},
+            fields=["name", "customer_name", "tax_id", "ve_rif_cedula", "email_id"],
+            limit_page_length=1,
+        )
+
     like = f"%{q}%"
     return frappe.db.sql(
         """

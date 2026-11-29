@@ -412,6 +412,30 @@ def compute_margin_commission(
     }
 
 
+def validate_package_discount_margin(
+    net_sale_amount: float,
+    total_cost: float,
+    minimum_margin_pct: float,
+) -> dict:
+    """Reject a discounted customer-package sale that misses its configured margin."""
+    net_sale = float(net_sale_amount or 0.0)
+    cost = float(total_cost or 0.0)
+    minimum = min(max(float(minimum_margin_pct or 0.0), 0.0), 99.0)
+    if net_sale <= 0 or cost <= 0:
+        raise ValueError("El paquete requiere precio neto y costo confiable para validar el margen.")
+    margin_pct = ((net_sale - cost) / net_sale) * 100
+    if margin_pct + 0.0001 < minimum:
+        raise ValueError(
+            f"El margen del paquete ({margin_pct:.2f}%) queda por debajo del mínimo configurado ({minimum:.2f}%)."
+        )
+    return {
+        "net_sale_amount": round(net_sale, 2),
+        "total_cost": round(cost, 2),
+        "margin_pct": round(margin_pct, 2),
+        "minimum_margin_pct": round(minimum, 2),
+    }
+
+
 def compute_note_commission_currency_split(note: dict, fallback_bs_rate: float = 0.0) -> dict:
     """Divide la comisión de una Nota de Entrega entre USD ($) y Bs según los métodos de pago usados."""
     comm_total = round(float(note.get("commission_amount") or note.get("ve_ne_comision_monto") or 0.0), 2)

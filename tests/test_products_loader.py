@@ -105,6 +105,42 @@ class ProductLoaderWiringAndPermissionTests(unittest.TestCase):
         finally:
             del sys.modules["frappe"]
 
+    def test_purchase_role_can_open_page_without_inheriting_stock_actions(self) -> None:
+        from cima_ve.api import products as products_api
+
+        class FakePermissionError(Exception):
+            pass
+
+        class FakeFrappe:
+            PermissionError = FakePermissionError
+
+            class session:
+                user = "buyer@cima.com"
+
+            @staticmethod
+            def get_roles():
+                return ["Purchase User"]
+
+            @staticmethod
+            def has_permission(doctype, permission):
+                return doctype in {"Purchase Order", "Supplier", "Item"} and permission == "read"
+
+            @staticmethod
+            def only_for(roles):
+                raise FakePermissionError("product action not allowed")
+
+            @staticmethod
+            def throw(msg, exc=Exception):
+                raise exc(msg)
+
+        sys.modules["frappe"] = FakeFrappe
+        try:
+            self.assertEqual(products_api._require_loader_access(), (False, True))
+            with self.assertRaises(FakePermissionError):
+                products_api.add_stock_batch(items=[], warehouse="WH-1")
+        finally:
+            del sys.modules["frappe"]
+
     def test_product_preview_normalizes_sku_and_rejects_duplicates_without_writes(self) -> None:
         from cima_ve.api.products import preview_quick_product
 
@@ -134,16 +170,46 @@ class ProductLoaderWiringAndPermissionTests(unittest.TestCase):
         self.assertEqual(page_json["name"], "carga-productos")
         roles = {r["role"] for r in page_json["roles"]}
         self.assertIn("System Manager", roles)
+        self.assertIn("Purchase Manager", roles)
+        self.assertIn("Purchase User", roles)
         self.assertNotIn("Sales User", roles)
+        self.assertEqual(page_json["title"], "Carga por Lote")
 
         js_text = (page_dir / "carga_productos.js").read_text(encoding="utf-8")
         self.assertIn("create_quick_product", js_text)
         self.assertIn("add_stock_batch", js_text)
         self.assertIn("update_product_quick_details", js_text)
+        self.assertIn("cima_ve.api.purchasing.create_purchase_order", js_text)
+        self.assertIn("cima_ve.api.purchasing.create_shipment", js_text)
 
         ws_text = (root / "cima_ve" / "fixtures" / "workspace.json").read_text(encoding="utf-8")
         self.assertIn("carga-productos", ws_text)
-        self.assertIn("Carga de Productos y Lotes", ws_text)
+        self.assertIn("Carga por Lote", ws_text)
+        workspace_data = json.loads(ws_text)
+        purchasing_workspace = next(workspace for workspace in workspace_data if workspace["name"] == "Compras Cima")
+        self.assertEqual({role["role"] for role in purchasing_workspace["roles"]}, {"Purchase Manager", "Purchase User"})
+
+        for doctype_name in ("cima_shipment", "cima_shipment_line", "cima_shipment_event", "cima_shipment_charge"):
+            doctype_path = root / "cima_ve" / "cima_ve" / "doctype" / doctype_name / f"{doctype_name}.json"
+            json.loads(doctype_path.read_text(encoding="utf-8"))
+        shipment_meta = json.loads(
+            (root / "cima_ve" / "cima_ve" / "doctype" / "cima_shipment" / "cima_shipment.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("Cima Shipment Line", {field.get("options") for field in shipment_meta["fields"]})
+        self.assertIn("Cima Shipment Event", {field.get("options") for field in shipment_meta["fields"]})
+        shipment_roles = {permission["role"] for permission in shipment_meta["permissions"]}
+        self.assertIn("Purchase Manager", shipment_roles)
+        self.assertIn("Purchase User", shipment_roles)
+        charge_meta = json.loads(
+            (root / "cima_ve" / "cima_ve" / "doctype" / "cima_shipment_charge" / "cima_shipment_charge.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(charge_meta["istable"])
+
+        custom_fields = json.loads((root / "cima_ve" / "fixtures" / "custom_field.json").read_text(encoding="utf-8"))
+        custom_field_names = {(field["dt"], field["fieldname"]) for field in custom_fields}
+        self.assertIn(("Purchase Receipt", "cima_receipt_request_id"), custom_field_names)
+        self.assertIn(("Purchase Receipt Item", "cima_shipment_line"), custom_field_names)
+        self.assertIn(("Landed Cost Voucher", "cima_lcv_receipt_hash"), custom_field_names)
 
         vr_js = (root / "cima_ve" / "cima_ve" / "page" / "venta_rapida" / "venta_rapida.js").read_text(encoding="utf-8")
         self.assertIn("open-product-loader", vr_js)

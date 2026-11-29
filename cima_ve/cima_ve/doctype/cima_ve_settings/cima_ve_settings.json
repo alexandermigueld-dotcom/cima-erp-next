@@ -45,6 +45,7 @@
   "discounts_section",
   "auto_discount_enabled",
   "auto_discount_tiers",
+  "package_min_margin_pct",
   "exchange_rates_section",
   "fx_auto_sync",
   "fx_brecha_source",
@@ -315,6 +316,14 @@
    "label": "Reglas de Descuento Automático (JSON)"
   },
   {
+   "default": "15",
+   "description": "Margen mínimo sobre precio final para sugerir descuentos en paquetes; si falta costo confiable, no se propone descuento.",
+   "fieldname": "package_min_margin_pct",
+   "fieldtype": "Float",
+   "label": "Margen Mínimo para Paquetes (%)",
+   "precision": "2"
+  },
+  {
    "fieldname": "exchange_rates_section",
    "fieldtype": "Section Break",
    "label": "Tasas de Cambio (BCV / Monitor / Binance) y Brecha"
@@ -514,7 +523,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-11-20 19:20:00.000000",
+ "modified": "2026-11-29 12:56:00.000000",
  "modified_by": "Administrator",
  "module": "Cima VE",
  "name": "Cima VE Settings",

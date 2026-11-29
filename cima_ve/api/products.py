@@ -23,6 +23,29 @@ def _require_product_manager() -> None:
     frappe.only_for(ALLOWED_PRODUCT_ROLES)
 
 
+def _require_loader_access() -> tuple[bool, bool]:
+    import frappe
+
+    current_user = frappe.session.user
+    if not current_user or current_user == "Guest":
+        frappe.throw("Debes iniciar sesión para gestionar productos y compras.", frappe.PermissionError)
+
+    get_roles = getattr(frappe, "get_roles", None)
+    if not get_roles:
+        _require_product_manager()
+        return True, False
+
+    roles = set(get_roles())
+    can_manage_products = bool(roles.intersection(ALLOWED_PRODUCT_ROLES))
+    can_manage_purchasing = all(
+        frappe.has_permission(doctype, "read")
+        for doctype in ("Purchase Order", "Supplier", "Item")
+    )
+    if not can_manage_products and not can_manage_purchasing:
+        frappe.throw("No tienes permisos para acceder a Carga por Lote.", frappe.PermissionError)
+    return can_manage_products, can_manage_purchasing
+
+
 def _resolve_price_lists() -> tuple[str, str]:
     import frappe
 
@@ -175,7 +198,7 @@ def get_product_loader_bootstrap() -> dict:
     """Devuelve almacenes, categorías, unidades y listas de precios para Carga de Productos."""
     import frappe
 
-    _require_product_manager()
+    can_manage_products, can_manage_purchasing = _require_loader_access()
 
     companies = frappe.get_all("Company", pluck="name", order_by="creation asc", limit_page_length=5)
     default_company = companies[0] if companies else ""
@@ -239,6 +262,8 @@ def get_product_loader_bootstrap() -> dict:
         "detal_price_list": detal_pl,
         "mayor_price_list": mayor_pl,
         "exchange_rate": exchange_rate,
+        "can_manage_products": can_manage_products,
+        "can_manage_purchasing": can_manage_purchasing,
     }
 
 

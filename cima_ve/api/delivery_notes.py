@@ -32,6 +32,7 @@ from cima_ve.services.delivery_note_service import (
     summarize_delivery_notes,
     summarize_seller_commissions,
     validate_due_date,
+    validate_package_discount_margin,
 )
 from cima_ve.services.seller_pos_service import (
     compute_custom_price_breakdown,
@@ -133,6 +134,50 @@ def _compute_dn_items_total_cost(
         inc = float((getattr(row, "incoming_rate", None) if not isinstance(row, dict) else row.get("incoming_rate")) or 0.0)
         unit_cost = inc if inc > 0 else (bin_costs.get((code, wh), 0.0) or item_costs.get(code, 0.0))
         total_cost += qty * max(unit_cost, 0.0)
+    return round(total_cost, 2)
+
+
+def _compute_reliable_dn_items_cost(dn_items: list, default_warehouse: str = "") -> float:
+    """Use only submitted-document valuation sources; never substitute last purchase rate for a margin check."""
+    import frappe
+
+    def value(row, fieldname):
+        return row.get(fieldname) if isinstance(row, dict) else getattr(row, fieldname, None)
+
+    item_codes = sorted({str(value(row, "item_code") or "") for row in dn_items if value(row, "item_code")})
+    warehouses = sorted({str(value(row, "warehouse") or default_warehouse or "") for row in dn_items if value(row, "item_code")})
+    bin_costs = {}
+    if item_codes and warehouses:
+        for row in frappe.get_all(
+            "Bin",
+            filters={"item_code": ["in", item_codes], "warehouse": ["in", warehouses]},
+            fields=["item_code", "warehouse", "valuation_rate"],
+            limit_page_length=5000,
+        ):
+            rate = float(row.valuation_rate or 0)
+            if rate > 0:
+                bin_costs[(row.item_code, row.warehouse)] = rate
+    item_costs = {}
+    if item_codes:
+        for row in frappe.get_all(
+            "Item",
+            filters={"name": ["in", item_codes]},
+            fields=["name", "valuation_rate"],
+            limit_page_length=2000,
+        ):
+            if float(row.valuation_rate or 0) > 0:
+                item_costs[row.name] = float(row.valuation_rate)
+
+    total_cost = 0.0
+    for row in dn_items:
+        item_code = str(value(row, "item_code") or "")
+        warehouse = str(value(row, "warehouse") or default_warehouse or "")
+        qty = float(value(row, "qty") or 0)
+        incoming_rate = float(value(row, "incoming_rate") or 0)
+        unit_cost = incoming_rate or bin_costs.get((item_code, warehouse), 0.0) or item_costs.get(item_code, 0.0)
+        if unit_cost <= 0:
+            frappe.throw(f"No hay costo confiable para {item_code}; se bloquea el descuento del paquete.")
+        total_cost += qty * unit_cost
     return round(total_cost, 2)
 
 
@@ -641,6 +686,7 @@ def create_quick_delivery_note(
     fecha_vencimiento: str = "",
     customer_email: str = "",
     seller_user: str = "",
+    client_package: int | bool = 0,
 ) -> dict:
     """Crea y confirma una Nota de Entrega (Delivery Note): descuenta inventario sin cobrar dinero aún."""
     import frappe
@@ -841,6 +887,42 @@ def create_quick_delivery_note(
 
     doc.flags.ignore_permissions = True
     doc.insert(ignore_permissions=True)
+    package_flag = (
+        bool(int(client_package))
+        if isinstance(client_package, (int, str)) and str(client_package).strip() != ""
+        else bool(client_package)
+    )
+    has_package_discount = bool(
+        float(disc_info["total_discount_amount"] or 0) > 0
+        or float(getattr(doc, "additional_discount_amount", 0) or 0) > 0
+        or any(
+            float(getattr(item, "discount_amount", 0) or 0) > 0
+            or float(getattr(item, "discount_percentage", 0) or 0) > 0
+            or float(getattr(item, "price_list_rate", 0) or 0) - float(getattr(item, "rate", 0) or 0) > 0.0001
+            for item in doc.items
+        )
+        or bool(discounted_items)
+    )
+    if package_flag and has_package_discount:
+        try:
+            settings = frappe.get_single("Cima VE Settings")
+            minimum_margin_pct = float(
+                settings.package_min_margin_pct
+                if settings.meta.has_field("package_min_margin_pct")
+                and settings.package_min_margin_pct is not None
+                else 15
+            )
+        except Exception:
+            minimum_margin_pct = 15.0
+        total_cost = _compute_reliable_dn_items_cost(doc.items, default_warehouse=doc.set_warehouse or warehouse)
+        net_sale_base = float(
+            getattr(doc, "base_net_total", 0)
+            or (float(doc.net_total or 0) * float(doc.conversion_rate or 1))
+        )
+        try:
+            validate_package_discount_margin(net_sale_base, total_cost, minimum_margin_pct)
+        except ValueError as exc:
+            frappe.throw(str(exc))
     doc.submit()
     doc.reload()
 

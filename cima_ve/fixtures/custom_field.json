@@ -685,5 +685,69 @@
   "label": "Es Mayorista (/tienda)",
   "module": "Cima VE",
   "name": "User-ve_es_mayorista"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Purchase Receipt",
+  "fieldname": "cima_shipment",
+  "fieldtype": "Link",
+  "hidden": 1,
+  "insert_after": "supplier",
+  "label": "Embarque CIMA",
+  "module": "Cima VE",
+  "name": "Purchase Receipt-cima_shipment",
+  "options": "Cima Shipment",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Purchase Receipt",
+  "fieldname": "cima_receipt_request_id",
+  "fieldtype": "Data",
+  "hidden": 1,
+  "insert_after": "cima_shipment",
+  "label": "Referencia idempotente CIMA",
+  "module": "Cima VE",
+  "name": "Purchase Receipt-cima_receipt_request_id",
+  "read_only": 1,
+  "unique": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Purchase Receipt Item",
+  "fieldname": "cima_shipment_line",
+  "fieldtype": "Link",
+  "hidden": 1,
+  "insert_after": "purchase_order_item",
+  "label": "Línea de embarque CIMA",
+  "module": "Cima VE",
+  "name": "Purchase Receipt Item-cima_shipment_line",
+  "options": "Cima Shipment Line",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Landed Cost Voucher",
+  "fieldname": "cima_shipment",
+  "fieldtype": "Link",
+  "hidden": 1,
+  "insert_after": "company",
+  "label": "Embarque CIMA",
+  "module": "Cima VE",
+  "name": "Landed Cost Voucher-cima_shipment",
+  "options": "Cima Shipment",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Landed Cost Voucher",
+  "fieldname": "cima_lcv_receipt_hash",
+  "fieldtype": "Data",
+  "hidden": 1,
+  "insert_after": "cima_shipment",
+  "label": "Conjunto de recepciones CIMA",
+  "module": "Cima VE",
+  "name": "Landed Cost Voucher-cima_lcv_receipt_hash",
+  "read_only": 1
  }
 ]

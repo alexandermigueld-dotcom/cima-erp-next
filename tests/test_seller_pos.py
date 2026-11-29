@@ -121,7 +121,7 @@ class SellerPosServiceTests(unittest.TestCase):
         self.assertIn("_apply_required_sales_metadata", storefront_py)
 
         ws_data = json.loads(workspace_json.read_text(encoding="utf-8"))
-        self.assertEqual(len(ws_data), 2)
+        self.assertEqual(len(ws_data), 3)
         self.assertEqual(ws_data[0]["label"], "Facturación Rápida")
         self.assertEqual(len(ws_data[0]["shortcuts"]), 2)
         self.assertEqual(ws_data[0]["shortcuts"][0]["link_to"], "venta-rapida")
@@ -136,6 +136,8 @@ class SellerPosServiceTests(unittest.TestCase):
         self.assertIn("reportes-cima", admin_links)
         self.assertIn("bi-cima", admin_links)
         self.assertNotIn("tienda-cima", admin_links)
+        self.assertEqual(ws_data[2]["label"], "Compras Cima")
+        self.assertEqual([r["role"] for r in ws_data[2]["roles"]], ["Purchase Manager", "Purchase User"])
         self.assertIn("ve_vendedor_usuario", seller_pos_py)
         self.assertIn("is_admin", seller_pos_py)
         self.assertIn("seller_options", seller_pos_py)

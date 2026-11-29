@@ -2,6 +2,83 @@ from __future__ import annotations
 
 import math
 from datetime import date, timedelta
+from html import escape as html_escape
+
+
+def _normalize_incoming_arrivals(
+    raw_arrivals: list[dict],
+    incoming_qty: float,
+    lead_days: int,
+    ref_date: date,
+) -> tuple[list[dict], float, float, list[str]]:
+    arrivals = []
+    represented_qty = 0.0
+    uncertainty_reasons = []
+    for row in raw_arrivals or []:
+        qty = max(0.0, float(row.get("qty") or 0))
+        if qty <= 0:
+            continue
+        eta = _coerce_date(row.get("eta"))
+        uncertain = bool(row.get("uncertain"))
+        reason = str(row.get("uncertainty_reason") or "").strip()
+        if eta is None:
+            eta = ref_date + timedelta(days=lead_days)
+            uncertain = True
+            reason = reason or "Sin ETA; se estima con el plazo general de reposición."
+        elif eta < ref_date:
+            eta = ref_date + timedelta(days=lead_days)
+            uncertain = True
+            reason = reason or "ETA vencida sin recepción en almacén; se usa el plazo general como estimación."
+        if uncertain and reason:
+            uncertainty_reasons.append(reason)
+        represented_qty += qty
+        arrivals.append(
+            {
+                "eta": eta.isoformat(),
+                "days_until_arrival": max(0, (eta - ref_date).days),
+                "qty": round(qty, 2),
+                "status": str(row.get("status") or "Pendiente"),
+                "source": str(row.get("source") or "Embarque CIMA"),
+                "uncertain": uncertain,
+                "uncertainty_reason": reason,
+            }
+        )
+
+    total_incoming = max(0.0, float(incoming_qty or 0), represented_qty)
+    unassigned_qty = max(0.0, total_incoming - represented_qty)
+    if unassigned_qty > 0:
+        eta = ref_date + timedelta(days=lead_days)
+        reason = "Cantidad ordenada sin embarque/ETA asociado; se estima con el plazo general."
+        arrivals.append(
+            {
+                "eta": eta.isoformat(),
+                "days_until_arrival": lead_days,
+                "qty": round(unassigned_qty, 2),
+                "status": "Orden pendiente sin embarque asociado",
+                "source": "Plazo general de reposición",
+                "uncertain": True,
+                "uncertainty_reason": reason,
+            }
+        )
+        uncertainty_reasons.append(reason)
+    arrivals.sort(key=lambda row: (row["days_until_arrival"], row["eta"], row["source"]))
+    return arrivals, total_incoming, unassigned_qty, list(dict.fromkeys(uncertainty_reasons))
+
+
+def _project_stockout_date(stock: float, daily_velocity: float, arrivals: list[dict], ref_date: date) -> float | None:
+    if daily_velocity <= 0:
+        return None
+    available = max(0.0, float(stock or 0))
+    elapsed_days = 0
+    for arrival in arrivals:
+        arrival_days = max(elapsed_days, int(arrival["days_until_arrival"]))
+        demand = daily_velocity * (arrival_days - elapsed_days)
+        if available <= demand:
+            return round(elapsed_days + available / daily_velocity, 1)
+        available -= demand
+        available += max(0.0, float(arrival["qty"] or 0))
+        elapsed_days = arrival_days
+    return round(elapsed_days + available / daily_velocity, 1)
 
 
 def analyze_inventory_intelligence(
@@ -44,7 +121,7 @@ def analyze_inventory_intelligence(
         name = str(item.get("item_name") or code)
         group = str(item.get("item_group") or "General")
         stock = max(0.0, float(item.get("stock_qty") or 0.0))
-        incoming = max(0.0, float(item.get("incoming_qty") or 0.0))
+        raw_incoming = max(0.0, float(item.get("incoming_qty") or 0.0))
         cost = max(0.0, float(item.get("valuation_rate") or item.get("cost") or 0.0))
         price = max(0.0, float(item.get("price") or item.get("standard_rate") or 0.0))
 
@@ -56,16 +133,27 @@ def analyze_inventory_intelligence(
 
         daily_velocity = round(units_sold / window_days, 4) if units_sold > 0 else 0.0
 
-        if daily_velocity > 0:
-            days_until_stockout = round(stock / daily_velocity, 1)
-            est_stockout_date = (ref_date + timedelta(days=int(round(days_until_stockout)))).isoformat()
-        else:
-            days_until_stockout = None
-            est_stockout_date = None
-
         target_coverage_days = lead_days + safety_days + cycle_days
         target_stock = daily_velocity * target_coverage_days
-        effective_stock = stock + incoming
+        incoming_arrivals, incoming, unassigned_incoming, uncertainty_reasons = _normalize_incoming_arrivals(
+            item.get("incoming_arrivals") or [], raw_incoming, lead_days, ref_date
+        )
+        days_until_stockout = _project_stockout_date(stock, daily_velocity, incoming_arrivals, ref_date)
+        est_stockout_date = (
+            (ref_date + timedelta(days=int(round(days_until_stockout)))).isoformat()
+            if days_until_stockout is not None else None
+        )
+        first_arrival_days = incoming_arrivals[0]["days_until_arrival"] if incoming_arrivals else lead_days
+        physical_stockout_days = stock / daily_velocity if daily_velocity > 0 else None
+        will_stockout_before_replenishment = bool(
+            physical_stockout_days is not None and physical_stockout_days < first_arrival_days
+        )
+        incoming_in_coverage = sum(
+            float(arrival["qty"] or 0)
+            for arrival in incoming_arrivals
+            if int(arrival["days_until_arrival"]) <= target_coverage_days
+        )
+        effective_stock = stock + incoming_in_coverage
         raw_reorder = max(0.0, target_stock - effective_stock)
         recommended_order_qty = int(math.ceil(raw_reorder)) if raw_reorder > 0 else 0
         est_order_cost = round(recommended_order_qty * cost, 2)
@@ -73,9 +161,12 @@ def analyze_inventory_intelligence(
 
         if daily_velocity == 0:
             alert_level = "SIN MOVIMIENTO" if stock > 0 else "INACTIVO"
-        elif days_until_stockout is not None and days_until_stockout <= lead_days:
+        elif will_stockout_before_replenishment:
             alert_level = "CRÍTICO"
-        elif days_until_stockout is not None and days_until_stockout <= (lead_days + safety_days):
+        elif (
+            days_until_stockout is not None
+            and days_until_stockout <= (lead_days + safety_days)
+        ):
             alert_level = "ALERTA"
         else:
             alert_level = "SALUDABLE"
@@ -87,6 +178,14 @@ def analyze_inventory_intelligence(
                 "item_group": group,
                 "current_stock": round(stock, 2),
                 "incoming_qty": round(incoming, 2),
+                "incoming_in_coverage_qty": round(incoming_in_coverage, 2),
+                "unassigned_incoming_qty": round(unassigned_incoming, 2),
+                "incoming_arrivals": incoming_arrivals,
+                "incoming_uncertainty": bool(uncertainty_reasons),
+                "incoming_uncertainty_reasons": uncertainty_reasons,
+                "next_arrival_eta": incoming_arrivals[0]["eta"] if incoming_arrivals else None,
+                "next_arrival_status": incoming_arrivals[0]["status"] if incoming_arrivals else None,
+                "days_until_next_arrival": first_arrival_days if incoming_arrivals else None,
                 "units_sold_window": units_sold,
                 "revenue_window": revenue,
                 "daily_velocity": daily_velocity,
@@ -95,7 +194,7 @@ def analyze_inventory_intelligence(
                 "est_stockout_date": est_stockout_date,
                 "alert_level": alert_level,
                 "will_stockout_before_china": bool(
-                    days_until_stockout is not None and days_until_stockout < lead_days
+                    will_stockout_before_replenishment
                 ),
                 "recommended_order_qty": recommended_order_qty,
                 "unit_cost": round(cost, 2),
@@ -176,14 +275,19 @@ def build_weekly_stockout_email_html(analysis: dict) -> str:
     rows_html = ""
     for item in critical:
         days_left = item["days_until_stockout"]
+        arrival_eta = html_escape(str(item.get("next_arrival_eta") or "Sin ETA registrada"))
+        arrival_status = html_escape(str(item.get("next_arrival_status") or "Sin reposición registrada"))
+        if item.get("incoming_uncertainty"):
+            arrival_status += " · Estimación incierta"
         rows_html += f"""
         <tr>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;"><code>{item['item_code']}</code></td>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;"><strong>{item['item_name']}</strong></td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;"><code>{html_escape(str(item['item_code']))}</code></td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;"><strong>{html_escape(str(item['item_name']))}</strong></td>
             <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">{item['current_stock']}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">{item['daily_velocity']:.2f}/día</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;color:#b91c1c;font-weight:700;">{days_left} días</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">{item['est_stockout_date'] or '-'}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">{arrival_eta}<br>{arrival_status}</td>
             <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0b6e68;">{item['recommended_order_qty']} uds</td>
         </tr>
         """
@@ -193,11 +297,12 @@ def build_weekly_stockout_email_html(analysis: dict) -> str:
       <div style="background:#1c2532;color:#ffffff;padding:20px 24px;border-radius:12px 12px 0 0;border-bottom:4px solid #06c686;">
         <h2 style="margin:0 0 6px;font-size:20px;">Alerta Semanal de Inventario — CIMA Electronic VE</h2>
         <p style="margin:0;color:#cbd5e1;font-size:13px;">
-          Productos que se agotarán en menos de <strong>{lead_days} días</strong> (tiempo configurado de llegada desde China).
+          Productos que podrían agotarse antes de la próxima reposición estimada; <strong>{lead_days} días</strong> se usa solo cuando falta una ETA fiable.
         </p>
       </div>
       <div style="padding:20px 24px;border:1px solid #d9e6e5;border-top:none;border-radius:0 0 12px 12px;background:#ffffff;">
-        <p style="margin-top:0;">Se detectaron <strong>{len(critical)}</strong> productos en estado crítico de reposición:</p>
+        <p style="margin-top:0;">Se detectaron <strong>{len(critical)}</strong> productos con riesgo de agotamiento antes de la reposición:</p>
+        <p style="font-size:12px;color:#5c6b73;">La ETA es de transporte y no promete disponibilidad. El inventario solo cambia al confirmar la recepción en almacén; fechas ausentes o vencidas son estimaciones.</p>
         <table style="width:100%;border-collapse:collapse;font-size:13px;">
           <thead>
             <tr style="background:#f4f8f8;text-align:left;">
@@ -207,6 +312,7 @@ def build_weekly_stockout_email_html(analysis: dict) -> str:
               <th style="padding:8px 10px;text-align:right;">Rotación</th>
               <th style="padding:8px 10px;text-align:right;">Días Restantes</th>
               <th style="padding:8px 10px;">Agotamiento Est.</th>
+              <th style="padding:8px 10px;">Próxima llegada / confianza</th>
               <th style="padding:8px 10px;text-align:right;">Pedido Sugerido</th>
             </tr>
           </thead>

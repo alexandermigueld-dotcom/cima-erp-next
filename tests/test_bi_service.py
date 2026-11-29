@@ -57,6 +57,94 @@ class BiServiceTests(unittest.TestCase):
         self.assertIn("Cargador Rápido 65W", email_html)
         self.assertIn("45 días", email_html)
 
+    def test_incoming_shipments_are_not_double_counted_and_stockout_uses_eta(self) -> None:
+        result = analyze_inventory_intelligence(
+            items=[
+                {
+                    "item_code": "SKU-ETA",
+                    "item_name": "Producto con ETA",
+                    "stock_qty": 5,
+                    "incoming_qty": 10,
+                    "incoming_arrivals": [
+                        {"qty": 10, "eta": "2026-11-30", "status": "En tránsito", "uncertain": True}
+                    ],
+                    "valuation_rate": 2,
+                    "standard_rate": 5,
+                }
+            ],
+            sales_rows=[{"item_code": "SKU-ETA", "qty": 90, "amount": 450}],
+            china_lead_time_days=45,
+            safety_stock_days=15,
+            analysis_window_days=90,
+            today=date(2026, 11, 20),
+        )
+        item = result["critical_items"][0]
+        self.assertEqual(item["incoming_qty"], 10)
+        self.assertEqual(item["days_until_next_arrival"], 10)
+        self.assertEqual(item["next_arrival_eta"], "2026-11-30")
+        self.assertEqual(item["days_until_stockout"], 5)
+        self.assertTrue(item["will_stockout_before_china"])
+
+    def test_missing_or_overdue_shipment_eta_uses_uncertain_general_lead_time(self) -> None:
+        for eta in (None, "2026-11-01"):
+            with self.subTest(eta=eta):
+                result = analyze_inventory_intelligence(
+                    items=[
+                        {
+                            "item_code": "SKU-UNCERTAIN",
+                            "item_name": "ETA pendiente",
+                            "stock_qty": 50,
+                            "incoming_qty": 10,
+                            "incoming_arrivals": [{"qty": 10, "eta": eta, "status": "En tránsito", "uncertain": True}],
+                            "valuation_rate": 1,
+                            "standard_rate": 3,
+                        }
+                    ],
+                    sales_rows=[{"item_code": "SKU-UNCERTAIN", "qty": 90, "amount": 270}],
+                    china_lead_time_days=45,
+                    safety_stock_days=15,
+                    analysis_window_days=90,
+                    today=date(2026, 11, 20),
+                )
+                item = result["all_items"][0]
+                self.assertEqual(item["incoming_qty"], 10)
+                self.assertTrue(item["incoming_uncertainty"])
+                self.assertEqual(item["next_arrival_eta"], "2027-01-04")
+
+    def test_products_in_transit_pdf_html_uses_public_fields_and_images_only(self) -> None:
+        from cima_ve.services.purchasing_service import build_products_in_transit_pdf_html
+
+        html = build_products_in_transit_pdf_html(
+            [
+                {
+                    "item_code": "SKU-1",
+                    "item_name": "Cable USB",
+                    "qty_pending": 4,
+                    "eta": "2026-12-10",
+                    "website_image": "/files/approved.png",
+                    "supplier": "PRIVATE-SUPPLIER",
+                    "tracking_number": "PRIVATE-TRACKING",
+                    "cost": "COST-SECRET",
+                    "price": "PRICE-SECRET",
+                },
+                {
+                    "item_code": "SKU-2",
+                    "item_name": "Imagen privada",
+                    "qty_pending": 2,
+                    "eta": "",
+                    "website_image": "/private/files/secret.png",
+                },
+            ],
+            generated_on="2026-11-29",
+        )
+        self.assertIn("/files/approved.png", html)
+        self.assertNotIn("/private/files/secret.png", html)
+        self.assertIn("Cable USB", html)
+        self.assertIn("Referencia: SKU-1", html)
+        self.assertIn("no promete disponibilidad", html)
+        for sensitive in ("PRIVATE-SUPPLIER", "PRIVATE-TRACKING", "COST-SECRET", "PRICE-SECRET"):
+            self.assertNotIn(sensitive, html)
+
     def test_build_product_analytics_complete_breakdown_and_predictions(self) -> None:
         item = {
             "item_code": "ITEM-FAST",

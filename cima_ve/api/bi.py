@@ -21,6 +21,47 @@ def _resolve_window_days(settings, analysis_window_days: int | str | None = None
     return int(getattr(settings, "bi_analysis_window_days", 90) or 90)
 
 
+def _get_cima_shipment_incoming_by_item() -> dict[str, list[dict]]:
+    import frappe
+
+    rows = frappe.db.sql(
+        """
+        SELECT shipment_line.item_code,
+            shipment_line.qty - COALESCE(received.received_qty, 0) AS pending_qty,
+            shipment.eta,
+            shipment.status
+        FROM `tabCima Shipment Line` shipment_line
+        INNER JOIN `tabCima Shipment` shipment ON shipment.name = shipment_line.parent
+        LEFT JOIN (
+            SELECT receipt_item.cima_shipment_line, SUM(receipt_item.qty) AS received_qty
+            FROM `tabPurchase Receipt Item` receipt_item
+            INNER JOIN `tabPurchase Receipt` receipt ON receipt.name = receipt_item.parent
+            WHERE receipt.docstatus = 1 AND receipt.is_return = 0
+            GROUP BY receipt_item.cima_shipment_line
+        ) received ON received.cima_shipment_line = shipment_line.name
+        WHERE shipment.status != 'Cancelado'
+            AND shipment_line.qty > COALESCE(received.received_qty, 0)
+        """,
+        as_dict=True,
+    )
+    incoming_by_item: dict[str, list[dict]] = {}
+    for row in rows:
+        qty = max(float(row.pending_qty or 0), 0)
+        if qty <= 0:
+            continue
+        incoming_by_item.setdefault(row.item_code, []).append(
+            {
+                "qty": qty,
+                "eta": row.eta,
+                "status": row.status,
+                "source": "Embarque CIMA",
+                "uncertain": True,
+                "uncertainty_reason": "ETA de transporte; la disponibilidad depende de confirmar recepción en almacén.",
+            }
+        )
+    return incoming_by_item
+
+
 def compute_bi_snapshot(analysis_window_days: int | str | None = None) -> dict:
     import frappe
 
@@ -49,6 +90,12 @@ def compute_bi_snapshot(analysis_window_days: int | str | None = None) -> dict:
         """,
         as_dict=True,
     )
+    shipment_incoming = _get_cima_shipment_incoming_by_item()
+    for item in items:
+        incoming_arrivals = shipment_incoming.get(item.item_code, [])
+        assigned_pending = sum(float(arrival["qty"] or 0) for arrival in incoming_arrivals)
+        item["incoming_qty"] = max(float(item.incoming_qty or 0), assigned_pending)
+        item["incoming_arrivals"] = incoming_arrivals
 
     sales_rows = frappe.db.sql(
         """

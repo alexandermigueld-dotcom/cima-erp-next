@@ -31,7 +31,11 @@ doc_events = {
     "Sales Invoice": {
         "validate": "cima_ve.overrides.sales_invoice.validate_venezuela_fiscal",
         "on_submit": "cima_ve.overrides.sales_invoice.on_submit_fiscal_stamp",
-    }
+    },
+    "Purchase Receipt": {
+        "on_submit": "cima_ve.api.purchasing.update_shipment_receipt_totals",
+        "on_cancel": "cima_ve.api.purchasing.update_shipment_receipt_totals",
+    },
 }
 
 permission_query_conditions = {

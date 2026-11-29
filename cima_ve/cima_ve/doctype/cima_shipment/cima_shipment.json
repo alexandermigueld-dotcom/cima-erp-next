@@ -1,0 +1,163 @@
+{
+ "actions": [],
+ "autoname": "format:CIMA-SHIP-{YYYY}-{#####}",
+ "creation": "2026-11-29 12:56:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "status",
+  "receipt_status",
+  "carrier",
+  "tracking_number",
+  "tracking_unavailable_reason",
+  "eta",
+  "allocation_basis",
+  "notes",
+  "items_section",
+  "items",
+  "charges_section",
+  "charges",
+  "events_section",
+  "events"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Empresa",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "default": "Borrador",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Estado",
+   "options": "Borrador\nEn tránsito\nLlegado a puerto\nEn aduana\nEn destino\nIncidente\nCancelado",
+   "reqd": 1
+  },
+  {
+   "default": "Pendiente",
+   "fieldname": "receipt_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Recepción en almacén",
+   "options": "Pendiente\nRecibido parcial\nRecibido total",
+   "read_only": 1
+  },
+  {
+   "fieldname": "carrier",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Transportista"
+  },
+  {
+   "fieldname": "tracking_number",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Número de tracking"
+  },
+  {
+   "fieldname": "tracking_unavailable_reason",
+   "fieldtype": "Small Text",
+   "label": "Motivo por el que no hay tracking"
+  },
+  {
+   "fieldname": "eta",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Llegada estimada"
+  },
+  {
+   "default": "volume",
+   "fieldname": "allocation_basis",
+   "fieldtype": "Select",
+   "label": "Base estimada de reparto del flete",
+   "options": "volume\nvalue\nquantity"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notas internas"
+  },
+  {
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Órdenes y productos asignados"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Productos",
+   "options": "Cima Shipment Line",
+   "reqd": 1
+  },
+  {
+   "fieldname": "charges_section",
+   "fieldtype": "Section Break",
+   "label": "Flete y otros cargos"
+  },
+  {
+   "fieldname": "charges",
+   "fieldtype": "Table",
+   "label": "Cargos",
+   "options": "Cima Shipment Charge"
+  },
+  {
+   "fieldname": "events_section",
+   "fieldtype": "Section Break",
+   "label": "Historial del embarque"
+  },
+  {
+   "fieldname": "events",
+   "fieldtype": "Table",
+   "label": "Eventos",
+   "options": "Cima Shipment Event"
+  }
+ ],
+ "is_submittable": 0,
+ "links": [],
+ "modified": "2026-11-29 12:56:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cima VE",
+ "name": "Cima Shipment",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Purchase Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Purchase User",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

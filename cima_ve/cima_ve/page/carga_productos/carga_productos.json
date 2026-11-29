@@ -5,7 +5,7 @@
  "doctype": "Page",
  "icon": "box",
  "idx": 0,
- "modified": "2026-11-19 18:00:00.000000",
+ "modified": "2026-11-29 12:56:00.000000",
  "modified_by": "Administrator",
  "module": "Cima VE",
  "name": "carga-productos",
@@ -23,10 +23,16 @@
   },
   {
    "role": "Sales Manager"
+  },
+  {
+   "role": "Purchase Manager"
+  },
+  {
+   "role": "Purchase User"
   }
  ],
  "standard": "Yes",
  "style": null,
  "system_page": 0,
- "title": "Carga de Productos y Lotes"
+ "title": "Carga por Lote"
 }

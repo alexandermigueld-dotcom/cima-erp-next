@@ -1,7 +1,7 @@
 frappe.pages["carga-productos"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({
 		parent: wrapper,
-		title: "Carga de Productos y Lotes",
+		title: "Carga por Lote",
 		single_column: true,
 	});
 
@@ -36,6 +36,29 @@ class CimaProductLoader {
 			reviewingProduct: false,
 			products: [],
 			batchItems: [],
+			canManageProducts: true,
+			canManagePurchasing: false,
+			purchase: {
+				loaded: false,
+				suppliers: [],
+				warehouses: [],
+				itemResults: [],
+				orderItems: [],
+				openItems: [],
+				shipments: [],
+				defaultWarehouse: "",
+				companyCurrency: "",
+				canCreateSupplier: false,
+				canCreatePurchaseOrder: false,
+				canReadShipments: false,
+				canCreateShipment: false,
+				canWriteShipments: false,
+				canReceiveShipments: false,
+				canCreateLandedCostVoucher: false,
+				currencies: [],
+				expenseAccounts: [],
+				receiptRequestIds: {},
+			},
 		};
 
 		this.renderShell();
@@ -87,8 +110,8 @@ class CimaProductLoader {
 					<div class="cima-hero-brand">
 						<img src="/assets/cima_ve/images/cima-logo-blanco.png" alt="CIMA" class="cima-hero-logo" onerror="this.style.display='none'" />
 						<div>
-							<h2>Carga de Productos y Lotes</h2>
-							<p>Crea productos nuevos con foto y precios, o agrega lotes de inventario de forma rápida.</p>
+							<h2>Carga por Lote</h2>
+							<p>Crea productos, registra compras en camino y separa la entrada directa de inventario.</p>
 						</div>
 					</div>
 					<div class="cima-cp-hero-actions">
@@ -101,7 +124,8 @@ class CimaProductLoader {
 
 				<div class="cima-cp-tabs">
 					<button type="button" class="cima-cp-tab active" data-tab="nuevo">+ Nuevo Producto</button>
-					<button type="button" class="cima-cp-tab" data-tab="lote">Agregar Lote / Entrada de Stock</button>
+					<button type="button" class="cima-cp-tab" data-tab="compras">Compras y Embarques</button>
+					<button type="button" class="cima-cp-tab" data-tab="lote">Entrada directa de inventario</button>
 					<button type="button" class="cima-cp-tab" data-tab="catalogo">Catálogo Rápido (Precios e Imágenes)</button>
 				</div>
 
@@ -156,9 +180,9 @@ class CimaProductLoader {
 
 					<div class="cima-cp-grid-2">
 						<div class="form-group">
-							<label class="control-label">Cantidad Inicial en Stock</label>
+							<label class="control-label">Cantidad inicial (entrada directa)</label>
 							<input type="number" step="1" min="0" id="cp-new-qty" class="form-control" value="0" />
-							<div class="small text-muted mt-1">Si es mayor a 0, se crea automáticamente la entrada de inventario.</div>
+							<div class="small text-muted mt-1">Solo úsala para mercancía que ya recibiste; una compra en camino no aumenta stock.</div>
 						</div>
 						<div class="form-group">
 							<label class="control-label">Descripción breve (opcional)</label>
@@ -206,7 +230,7 @@ class CimaProductLoader {
 
 						<div class="cima-cp-card">
 							<div class="cima-cp-card-title">
-								<span>2. Lote de Entrada de Inventario</span>
+								<span>Entrada directa de inventario</span>
 								<button type="button" class="btn btn-xs btn-default" id="cp-btn-clear-batch">Limpiar</button>
 							</div>
 							<div class="cima-cp-grid-2">
@@ -240,6 +264,96 @@ class CimaProductLoader {
 									Confirmar Entrada de Lote
 								</button>
 							</div>
+						</div>
+					</div>
+				</div>
+
+				<div id="cp-view-compras" style="display:none;">
+					<div class="cima-cp-card" id="cp-order-form">
+						<div class="cima-cp-card-title">
+							<span>Compra en camino — Orden ERPNext</span>
+							<div style="display:flex;gap:8px;">
+								<button type="button" class="btn btn-xs btn-default" id="cp-btn-supplier-history">Historial del proveedor</button>
+								<button type="button" class="btn btn-xs btn-primary" id="cp-btn-new-supplier">Nuevo proveedor</button>
+							</div>
+						</div>
+						<div class="alert alert-info">Guardar la orden no aumenta el inventario disponible. El stock cambia únicamente al registrar una recepción en ERPNext.</div>
+						<div class="cima-cp-grid-2">
+							<div class="form-group">
+								<label class="control-label">Proveedor *</label>
+								<select id="cp-purchase-supplier" class="form-control"><option value="">Selecciona un proveedor</option></select>
+							</div>
+							<div class="form-group">
+								<label class="control-label">Almacén esperado *</label>
+								<select id="cp-purchase-warehouse" class="form-control"></select>
+							</div>
+						</div>
+						<div class="cima-cp-grid-2">
+							<div class="form-group">
+								<label class="control-label">Fecha esperada en orden</label>
+								<input type="date" id="cp-purchase-schedule-date" class="form-control" />
+							</div>
+							<div class="form-group">
+								<label class="control-label">Buscar producto</label>
+								<input type="text" id="cp-purchase-search" class="form-control" placeholder="Buscar por nombre o SKU..." />
+							</div>
+						</div>
+						<div id="cp-purchase-search-results" class="mb-3"></div>
+						<div class="table-responsive">
+							<table class="table table-bordered table-sm">
+								<thead><tr><th>Producto / SKU</th><th style="width:110px;">Cantidad</th><th style="width:140px;">Costo unitario</th><th>Almacén</th><th style="width:36px;"></th></tr></thead>
+								<tbody id="cp-purchase-order-tbody"></tbody>
+							</table>
+						</div>
+						<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+							<div class="small text-muted" id="cp-purchase-order-summary">0 productos</div>
+							<button type="button" class="btn btn-success" id="cp-btn-submit-purchase">Crear orden de compra</button>
+						</div>
+					</div>
+
+					<div class="cima-cp-card" id="cp-shipment-form">
+						<div class="cima-cp-card-title"><span>Embarques independientes — Consolida órdenes o divide una orden</span></div>
+						<p class="small text-muted">Indica cantidades por línea. Una misma orden puede repartirse entre varios embarques y un embarque puede reunir varias órdenes.</p>
+						<div class="table-responsive">
+							<table class="table table-bordered table-sm">
+								<thead><tr><th>Orden / Proveedor</th><th>Producto</th><th>Disponible para embarcar</th><th style="width:120px;">Cantidad a asignar</th><th>Almacén</th></tr></thead>
+								<tbody id="cp-open-po-tbody"></tbody>
+							</table>
+						</div>
+						<div class="cima-cp-grid-3">
+							<div class="form-group"><label class="control-label">Transportista</label><input id="cp-shipment-carrier" class="form-control" /></div>
+							<div class="form-group"><label class="control-label">Número de tracking</label><input id="cp-shipment-tracking" class="form-control" /></div>
+							<div class="form-group"><label class="control-label">Llegada estimada (ETA)</label><input id="cp-shipment-eta" type="date" class="form-control" /></div>
+						</div>
+						<div class="cima-cp-grid-2">
+							<div class="form-group"><label class="control-label">Motivo si el transportista no proporciona tracking</label><input id="cp-shipment-tracking-reason" class="form-control" placeholder="No se proporciona tracking para este envío" /></div>
+							<div class="form-group"><label class="control-label">Estado inicial</label><select id="cp-shipment-status" class="form-control"><option>Borrador</option><option>En tránsito</option><option>Llegado a puerto</option><option>En aduana</option><option>En destino</option><option>Incidente</option></select></div>
+						</div>
+						<div class="cima-cp-grid-2">
+							<div class="form-group"><label class="control-label">Base para estimar el reparto</label><select id="cp-shipment-allocation-basis" class="form-control"><option value="volume">Volumen por SKU (si es comparable)</option><option value="value">Valor de compra</option><option value="quantity">Cantidad (alternativa explícita)</option></select></div>
+							<div class="form-group"><label class="control-label">Tipo de cargo</label><select id="cp-shipment-charge-type" class="form-control"><option>Flete</option><option>Aduana</option><option>Seguro</option><option>Otro</option></select></div>
+						</div>
+						<div class="cima-cp-grid-3">
+							<div class="form-group"><label class="control-label">Descripción del cargo</label><input id="cp-shipment-charge-description" class="form-control" placeholder="Flete compartido del embarque" /></div>
+							<div class="form-group"><label class="control-label">Monto y moneda del cargo</label><div style="display:flex;gap:6px;"><input id="cp-shipment-charge-amount" type="number" min="0" step="0.01" class="form-control" value="0" /><select id="cp-shipment-charge-currency" class="form-control" style="max-width:100px;"></select></div></div>
+							<div class="form-group"><label class="control-label">Tasa histórica a moneda compañía</label><input id="cp-shipment-charge-rate" type="number" min="0.000000001" step="0.000001" class="form-control" value="1" /></div>
+						</div>
+						<div class="form-group"><label class="control-label">Cuenta de gasto aprobada para valorar (opcional)</label><select id="cp-shipment-expense-account" class="form-control"><option value="">Selecciona solo si usarás un borrador de costo</option></select></div>
+						<p class="small text-muted">Sin dimensiones comparables, el cálculo propone valor de compra; el reparto por cantidad es una alternativa explícita. La tasa se conserva y no se recalcula con el cambio del día.</p>
+						<div class="form-group"><label class="control-label">Notas internas</label><textarea id="cp-shipment-notes" class="form-control" rows="2"></textarea></div>
+						<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+							<div id="cp-shipment-summary" class="small text-muted">No hay líneas seleccionadas.</div>
+							<button type="button" class="btn btn-primary" id="cp-btn-create-shipment">Crear embarque</button>
+						</div>
+					</div>
+
+					<div class="cima-cp-card" id="cp-shipment-list">
+						<div class="cima-cp-card-title"><span>Seguimiento manual de embarques</span><div style="display:flex;gap:8px;"><button type="button" class="btn btn-xs btn-default" id="cp-btn-download-transit-pdf">Descargar Productos en camino</button><button type="button" class="btn btn-xs btn-default" id="cp-btn-refresh-shipments">Actualizar</button></div></div>
+						<div class="table-responsive">
+							<table class="table table-bordered table-hover table-sm">
+								<thead><tr><th>Embarque</th><th>Transporte</th><th>Recepción en almacén</th><th>Transportista / tracking</th><th>ETA</th><th>Órdenes, productos y costo estimado</th><th>Acciones</th></tr></thead>
+								<tbody id="cp-shipments-tbody"></tbody>
+							</table>
 						</div>
 					</div>
 				</div>
@@ -350,6 +464,70 @@ class CimaProductLoader {
 
 		root.on("click", "#cp-btn-submit-batch", () => this.submitBatch());
 
+		let purchaseSearchTimer = null;
+		root.on("input", "#cp-purchase-search", (e) => {
+			clearTimeout(purchaseSearchTimer);
+			const query = $(e.target).val();
+			purchaseSearchTimer = setTimeout(() => this.searchPurchaseItems(query), 220);
+		});
+
+		root.on("click", "[data-add-purchase]", (e) => {
+			const code = $(e.currentTarget).attr("data-add-purchase");
+			const item = this.state.purchase.itemResults.find((row) => row.item_code === code);
+			if (item) this.addPurchaseItem(item);
+		});
+
+		root.on("input change", "[data-purchase-field]", (e) => {
+			const idx = parseInt($(e.currentTarget).attr("data-purchase-idx"), 10);
+			const field = $(e.currentTarget).attr("data-purchase-field");
+			if (!this.state.purchase.orderItems[idx]) return;
+			this.state.purchase.orderItems[idx][field] = $(e.currentTarget).val();
+			this.updatePurchaseOrderSummary();
+		});
+
+		root.on("click", "[data-remove-purchase]", (e) => {
+			const idx = parseInt($(e.currentTarget).attr("data-remove-purchase"), 10);
+			this.state.purchase.orderItems.splice(idx, 1);
+			this.renderPurchaseOrderItems();
+		});
+
+		root.on("input change", "[data-shipment-qty]", () => this.updateShipmentSummary());
+		root.on("click", "#cp-btn-submit-purchase", () => this.submitPurchaseOrder());
+		root.on("click", "#cp-btn-create-shipment", () => this.submitShipment());
+		root.on("click", "#cp-btn-new-supplier", () => this.openSupplierDialog());
+		root.on("click", "#cp-btn-supplier-history", () => this.showSupplierHistory());
+		root.on("click", "#cp-btn-refresh-shipments", () => this.refreshShipments());
+		root.on("click", "#cp-btn-download-transit-pdf", () => {
+			window.open("/api/method/cima_ve.api.purchasing.download_products_in_transit_pdf", "_blank", "noopener");
+		});
+		root.on("click", "[data-edit-shipment]", (e) => {
+			const name = $(e.currentTarget).attr("data-edit-shipment");
+			const shipment = this.state.purchase.shipments.find((row) => row.name === name);
+			if (shipment) this.openShipmentDialog(shipment);
+		});
+		root.on("click", "[data-cost-shipment]", (e) => {
+			const name = $(e.currentTarget).attr("data-cost-shipment");
+			const shipment = this.state.purchase.shipments.find((row) => row.name === name);
+			if (shipment) this.openShipmentCostDialog(shipment);
+		});
+		root.on("click", "[data-receive-shipment]", (e) => {
+			const name = $(e.currentTarget).attr("data-receive-shipment");
+			const shipment = this.state.purchase.shipments.find((row) => row.name === name);
+			if (shipment) this.openShipmentReceiptDialog(shipment);
+		});
+		root.on("click", "[data-create-lcv]", (e) => {
+			const name = $(e.currentTarget).attr("data-create-lcv");
+			const shipment = this.state.purchase.shipments.find((row) => row.name === name);
+			if (shipment) this.createLandedCostVoucherDraft(shipment);
+		});
+		root.on("click", "[data-open-lcv]", (e) => {
+			frappe.set_route("Form", "Landed Cost Voucher", $(e.currentTarget).attr("data-open-lcv"));
+		});
+		root.on("change", "#cp-shipment-charge-currency", () => {
+			const currency = root.find("#cp-shipment-charge-currency").val();
+			root.find("#cp-shipment-charge-rate").val(currency === this.state.purchase.companyCurrency ? "1" : "");
+		});
+
 		let catTimer = null;
 		root.on("input", "#cp-cat-search", (e) => {
 			clearTimeout(catTimer);
@@ -374,6 +552,7 @@ class CimaProductLoader {
 		this.wrapper.find(`.cima-cp-tab[data-tab="${tab}"]`).addClass("active");
 		this.wrapper.find("#cp-view-nuevo").toggle(tab === "nuevo");
 		this.wrapper.find("#cp-view-lote").toggle(tab === "lote");
+		this.wrapper.find("#cp-view-compras").toggle(tab === "compras");
 		this.wrapper.find("#cp-view-catalogo").toggle(tab === "catalogo");
 		if (tab === "lote" || tab === "catalogo") {
 			const q = tab === "lote"
@@ -381,6 +560,7 @@ class CimaProductLoader {
 				: this.wrapper.find("#cp-cat-search").val();
 			this.loadProducts(q || "");
 		}
+		if (tab === "compras" && this.state.canManagePurchasing) this.loadPurchasingBootstrap();
 	}
 
 	readFileAsDataUrl(file) {
@@ -399,6 +579,13 @@ class CimaProductLoader {
 				if (!r.message) return;
 				this.state.bootstrap = r.message;
 				const b = r.message;
+				this.state.canManageProducts = b.can_manage_products !== false;
+				this.state.canManagePurchasing = Boolean(b.can_manage_purchasing);
+				this.wrapper.find('[data-tab="nuevo"], [data-tab="lote"], [data-tab="catalogo"]').toggle(this.state.canManageProducts);
+				this.wrapper.find('[data-tab="compras"]').toggle(this.state.canManagePurchasing);
+				if (!this.state.canManageProducts && this.state.canManagePurchasing) {
+					this.switchTab("compras");
+				}
 
 				const whHtml = (b.warehouses || [])
 					.map((w) => `<option value="${frappe.utils.escape_html(w.name)}">${frappe.utils.escape_html(w.warehouse_name || w.name)}</option>`)
@@ -421,6 +608,536 @@ class CimaProductLoader {
 				this.renderBatchTable();
 			},
 		});
+	}
+
+	loadPurchasingBootstrap(selectedSupplier = "") {
+		if (this.state.purchase.loaded) return;
+		frappe.call({
+			method: "cima_ve.api.purchasing.get_purchasing_bootstrap",
+			callback: (r) => {
+				if (!r.message) return;
+				const data = r.message;
+				const purchase = this.state.purchase;
+				purchase.loaded = true;
+				purchase.suppliers = data.suppliers || [];
+				purchase.warehouses = data.warehouses || [];
+				purchase.defaultWarehouse = data.default_warehouse || "";
+				purchase.companyCurrency = data.company_currency || "";
+				purchase.currencies = data.currencies || [];
+				purchase.expenseAccounts = data.expense_accounts || [];
+				purchase.canCreateSupplier = Boolean(data.can_create_supplier);
+				purchase.canCreatePurchaseOrder = Boolean(data.can_create_purchase_order);
+				purchase.canReadShipments = Boolean(data.can_read_shipments);
+				purchase.canCreateShipment = Boolean(data.can_create_shipment);
+				purchase.canWriteShipments = Boolean(data.can_write_shipments);
+				purchase.canReceiveShipments = Boolean(data.can_receive_shipments);
+				purchase.canCreateLandedCostVoucher = Boolean(data.can_create_landed_cost_voucher);
+
+				const suppliersHtml = purchase.suppliers
+					.map((supplier) => `<option value="${frappe.utils.escape_html(supplier.name)}">${frappe.utils.escape_html(supplier.supplier_name || supplier.name)}${supplier.default_currency ? ` · ${frappe.utils.escape_html(supplier.default_currency)}` : ""}</option>`)
+					.join("");
+				const warehousesHtml = purchase.warehouses
+					.map((warehouse) => `<option value="${frappe.utils.escape_html(warehouse.name)}">${frappe.utils.escape_html(warehouse.warehouse_name || warehouse.name)}</option>`)
+					.join("");
+				this.wrapper.find("#cp-purchase-supplier").html(`<option value="">Selecciona un proveedor</option>${suppliersHtml}`);
+				if (selectedSupplier) this.wrapper.find("#cp-purchase-supplier").val(selectedSupplier);
+				this.wrapper.find("#cp-purchase-warehouse").html(warehousesHtml).val(purchase.defaultWarehouse);
+				const currenciesHtml = purchase.currencies.map((currency) => `<option value="${frappe.utils.escape_html(currency)}">${frappe.utils.escape_html(currency)}</option>`).join("");
+				const accountsHtml = purchase.expenseAccounts.map((account) => `<option value="${frappe.utils.escape_html(account.name)}">${frappe.utils.escape_html(account.account_name || account.name)}</option>`).join("");
+				this.wrapper.find("#cp-shipment-charge-currency").html(currenciesHtml).val(purchase.companyCurrency || "USD");
+				this.wrapper.find("#cp-shipment-expense-account").html(`<option value="">Sin imputación contable todavía</option>${accountsHtml}`);
+				this.wrapper.find("#cp-shipment-charge-rate").val(this.wrapper.find("#cp-shipment-charge-currency").val() === purchase.companyCurrency ? "1" : "");
+				this.wrapper.find("#cp-btn-new-supplier").toggle(purchase.canCreateSupplier);
+				this.wrapper.find("#cp-order-form").toggle(purchase.canCreatePurchaseOrder);
+				this.wrapper.find("#cp-shipment-form").toggle(purchase.canCreateShipment && purchase.canReadShipments);
+				this.wrapper.find("#cp-shipment-list").toggle(purchase.canReadShipments);
+				this.renderPurchaseOrderItems();
+				this.refreshOpenPurchaseOrderItems();
+				this.refreshShipments();
+			},
+		});
+	}
+
+	searchPurchaseItems(query) {
+		frappe.call({
+			method: "cima_ve.api.purchasing.search_purchase_items",
+			args: { query: query || "", limit: 50 },
+			callback: (r) => {
+				this.state.purchase.itemResults = r.message || [];
+				this.renderPurchaseSearchResults();
+			},
+		});
+	}
+
+	renderPurchaseSearchResults() {
+		const results = this.state.purchase.itemResults || [];
+		const html = results.length
+			? results.slice(0, 20).map((item) => {
+				return `<div class="cima-cp-search-row">
+					<div><strong>${frappe.utils.escape_html(item.item_name)}</strong><div class="small text-muted">${frappe.utils.escape_html(item.item_code)} · Introduce el costo en ${frappe.utils.escape_html(this.selectedSupplierCurrency())}</div></div>
+					<button type="button" class="btn btn-xs btn-primary" data-add-purchase="${frappe.utils.escape_html(item.item_code)}">+ Agregar</button>
+				</div>`;
+			}).join("")
+			: `<div class="small text-muted">Escribe para buscar artículos de inventario.</div>`;
+		this.wrapper.find("#cp-purchase-search-results").html(html);
+	}
+
+	selectedSupplierCurrency() {
+		const supplierName = this.wrapper.find("#cp-purchase-supplier").val();
+		const supplier = this.state.purchase.suppliers.find((row) => row.name === supplierName);
+		return supplier?.default_currency || this.state.purchase.companyCurrency || "USD";
+	}
+
+	addPurchaseItem(item) {
+		if (!this.wrapper.find("#cp-purchase-supplier").val()) {
+			return frappe.msgprint("Selecciona primero el proveedor para confirmar la moneda de la compra.");
+		}
+		const existing = this.state.purchase.orderItems.find((row) => row.item_code === item.item_code);
+		if (existing) {
+			existing.qty = Number(existing.qty || 0) + 1;
+		} else {
+			this.state.purchase.orderItems.push({
+				item_code: item.item_code,
+				item_name: item.item_name,
+				qty: 1,
+				rate: 0,
+				warehouse: this.wrapper.find("#cp-purchase-warehouse").val() || this.state.purchase.defaultWarehouse,
+			});
+		}
+		this.renderPurchaseOrderItems();
+	}
+
+	renderPurchaseOrderItems() {
+		const rows = this.state.purchase.orderItems;
+		const tbody = this.wrapper.find("#cp-purchase-order-tbody");
+		if (!rows.length) {
+			tbody.html('<tr><td colspan="5" class="text-center text-muted p-3">Busca y agrega los artículos de esta compra.</td></tr>');
+			this.wrapper.find("#cp-purchase-supplier").prop("disabled", false);
+			this.updatePurchaseOrderSummary();
+			return;
+		}
+		this.wrapper.find("#cp-purchase-supplier").prop("disabled", true);
+		const warehouses = this.state.purchase.warehouses
+			.map((warehouse) => `<option value="${frappe.utils.escape_html(warehouse.name)}">${frappe.utils.escape_html(warehouse.warehouse_name || warehouse.name)}</option>`)
+			.join("");
+		tbody.html(rows.map((row, idx) => `
+			<tr>
+				<td><strong>${frappe.utils.escape_html(row.item_name)}</strong><div class="small text-muted">${frappe.utils.escape_html(row.item_code)}</div></td>
+				<td><input type="number" min="0.0001" step="0.0001" class="form-control input-sm" data-purchase-idx="${idx}" data-purchase-field="qty" value="${row.qty}" /></td>
+				<td><input type="number" min="0" step="0.0001" class="form-control input-sm" data-purchase-idx="${idx}" data-purchase-field="rate" value="${row.rate}" /></td>
+				<td><select class="form-control input-sm" data-purchase-idx="${idx}" data-purchase-field="warehouse">${warehouses}</select></td>
+				<td><button type="button" class="btn btn-xs btn-danger" data-remove-purchase="${idx}">✕</button></td>
+			</tr>`).join(""));
+		rows.forEach((row, idx) => tbody.find(`[data-purchase-idx="${idx}"][data-purchase-field="warehouse"]`).val(row.warehouse));
+		this.updatePurchaseOrderSummary();
+	}
+
+	updatePurchaseOrderSummary() {
+		const rows = this.state.purchase.orderItems;
+		const count = rows.length;
+		const qty = rows.reduce((total, row) => total + Number(row.qty || 0), 0);
+		const total = rows.reduce((sum, row) => sum + Number(row.qty || 0) * Number(row.rate || 0), 0);
+		this.wrapper.find("#cp-purchase-order-summary").text(
+			`${count} producto(s) · ${qty} unidades · Total estimado: ${total.toFixed(2)} ${this.selectedSupplierCurrency()}`
+		);
+	}
+
+	submitPurchaseOrder() {
+		const supplier = this.wrapper.find("#cp-purchase-supplier").val();
+		const items = this.state.purchase.orderItems;
+		if (!supplier) return frappe.msgprint("Selecciona un proveedor para la orden.");
+		if (!items.length) return frappe.msgprint("Agrega al menos un producto a la compra.");
+		const payload = {
+			supplier,
+			items: JSON.stringify(items),
+			warehouse: this.wrapper.find("#cp-purchase-warehouse").val() || "",
+			schedule_date: this.wrapper.find("#cp-purchase-schedule-date").val() || "",
+		};
+		frappe.confirm("Se creará y enviará una orden de compra ERPNext. Esto no aumenta el stock disponible.", () => {
+			frappe.call({
+				method: "cima_ve.api.purchasing.create_purchase_order",
+				args: payload,
+				freeze: true,
+				freeze_message: "Registrando compra en ERPNext...",
+				callback: (r) => {
+					if (!r.message?.ok) return;
+					this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-success">Orden <strong>${frappe.utils.escape_html(r.message.purchase_order)}</strong> creada para ${frappe.utils.escape_html(this.wrapper.find("#cp-purchase-supplier option:selected").text())}. El inventario no cambió.</div>`);
+					this.state.purchase.orderItems = [];
+					this.renderPurchaseOrderItems();
+					this.refreshOpenPurchaseOrderItems();
+				},
+			});
+		});
+	}
+
+	refreshOpenPurchaseOrderItems() {
+		if (!this.state.canManagePurchasing || !this.state.purchase.canReadShipments) return;
+		frappe.call({
+			method: "cima_ve.api.purchasing.get_open_purchase_order_items",
+			args: { limit: 1000 },
+			callback: (r) => {
+				this.state.purchase.openItems = r.message || [];
+				this.renderOpenPurchaseOrderItems();
+			},
+		});
+	}
+
+	renderOpenPurchaseOrderItems() {
+		const rows = this.state.purchase.openItems || [];
+		const tbody = this.wrapper.find("#cp-open-po-tbody");
+		if (!rows.length) {
+			tbody.html('<tr><td colspan="5" class="text-center text-muted p-3">No hay líneas de compra pendientes para asignar.</td></tr>');
+			this.updateShipmentSummary();
+			return;
+		}
+		tbody.html(rows.map((row, idx) => `
+			<tr>
+				<td><strong>${frappe.utils.escape_html(row.purchase_order)}</strong><div class="small text-muted">${frappe.utils.escape_html(row.supplier)} · ${frappe.utils.escape_html(row.currency || "")}</div></td>
+				<td><strong>${frappe.utils.escape_html(row.item_name || row.item_code)}</strong><div class="small text-muted">${frappe.utils.escape_html(row.item_code)}</div></td>
+				<td>${Number(row.qty_available || 0).toLocaleString("es-VE")}</td>
+				<td><input type="number" min="0" max="${Number(row.qty_available || 0)}" step="0.0001" class="form-control input-sm" data-shipment-qty="${idx}" value="0" /></td>
+				<td>${frappe.utils.escape_html(row.warehouse || "")}</td>
+			</tr>`).join(""));
+		this.updateShipmentSummary();
+	}
+
+	updateShipmentSummary() {
+		const selected = this.wrapper.find("[data-shipment-qty]").toArray().reduce((count, input) => count + (Number(input.value || 0) > 0 ? 1 : 0), 0);
+		this.wrapper.find("#cp-shipment-summary").text(selected ? `${selected} línea(s) seleccionada(s) para el embarque.` : "No hay líneas seleccionadas.");
+	}
+
+	submitShipment() {
+		const lines = [];
+		this.wrapper.find("[data-shipment-qty]").each((_, input) => {
+			const qty = Number(input.value || 0);
+			if (qty <= 0) return;
+			const row = this.state.purchase.openItems[Number(input.dataset.shipmentQty)];
+			if (row) lines.push({
+				purchase_order: row.purchase_order,
+				purchase_order_item: row.purchase_order_item,
+				item_code: row.item_code,
+				qty,
+				warehouse: row.warehouse,
+			});
+		});
+		if (!lines.length) return frappe.msgprint("Selecciona cantidades para al menos una línea.");
+		const freightAmount = Number(this.wrapper.find("#cp-shipment-charge-amount").val() || 0);
+		const charges = freightAmount > 0 ? [{
+			charge_type: this.wrapper.find("#cp-shipment-charge-type").val() || "Flete",
+			description: this.wrapper.find("#cp-shipment-charge-description").val() || "",
+			amount: freightAmount,
+			currency: this.wrapper.find("#cp-shipment-charge-currency").val() || "",
+			exchange_rate: Number(this.wrapper.find("#cp-shipment-charge-rate").val() || 0),
+			expense_account: this.wrapper.find("#cp-shipment-expense-account").val() || "",
+		}] : [];
+		if (freightAmount > 0 && (!charges[0].currency || charges[0].exchange_rate <= 0)) {
+			return frappe.msgprint("Para estimar el flete selecciona una moneda y registra su tasa histórica a la moneda de la empresa.");
+		}
+		const payload = {
+			lines,
+			carrier: this.wrapper.find("#cp-shipment-carrier").val() || "",
+			tracking_number: this.wrapper.find("#cp-shipment-tracking").val() || "",
+			tracking_unavailable_reason: this.wrapper.find("#cp-shipment-tracking-reason").val() || "",
+			eta: this.wrapper.find("#cp-shipment-eta").val() || "",
+			status: this.wrapper.find("#cp-shipment-status").val() || "Borrador",
+			allocation_basis: this.wrapper.find("#cp-shipment-allocation-basis").val() || "volume",
+			charges,
+			notes: this.wrapper.find("#cp-shipment-notes").val() || "",
+		};
+		frappe.call({
+			method: "cima_ve.api.purchasing.create_shipment",
+			args: { payload: JSON.stringify(payload) },
+			freeze: true,
+			freeze_message: "Guardando embarque sin mover inventario...",
+			callback: (r) => {
+				if (!r.message?.ok) return;
+				this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-success">Embarque <strong>${frappe.utils.escape_html(r.message.shipment)}</strong> registrado. El stock disponible no cambió.</div>`);
+				this.wrapper.find("#cp-shipment-carrier, #cp-shipment-tracking, #cp-shipment-tracking-reason, #cp-shipment-eta, #cp-shipment-notes, #cp-shipment-charge-description").val("");
+				this.wrapper.find("#cp-shipment-charge-amount").val("0");
+				this.wrapper.find("#cp-shipment-status").val("Borrador");
+				this.wrapper.find("#cp-shipment-allocation-basis").val("volume");
+				this.refreshOpenPurchaseOrderItems();
+				this.refreshShipments();
+			},
+		});
+	}
+
+	refreshShipments() {
+		if (!this.state.canManagePurchasing || !this.state.purchase.canReadShipments) return;
+		frappe.call({
+			method: "cima_ve.api.purchasing.get_shipments",
+			args: { limit: 100 },
+			callback: (r) => {
+				this.state.purchase.shipments = r.message || [];
+				this.renderShipments();
+			},
+		});
+	}
+
+	renderShipments() {
+		const rows = this.state.purchase.shipments || [];
+		const tbody = this.wrapper.find("#cp-shipments-tbody");
+		if (!rows.length) {
+			tbody.html('<tr><td colspan="7" class="text-center text-muted p-3">Todavía no hay embarques registrados.</td></tr>');
+			return;
+		}
+		tbody.html(rows.map((row) => {
+			const estimate = row.cost_estimate || {};
+			const estimateLines = new Map((estimate.lines || []).map((line) => [line.line_id, line]));
+			const items = (row.items || []).map((item) => {
+				const cost = estimateLines.get(item.name);
+				const costText = cost?.unit_landed_cost_estimate !== null && cost?.unit_landed_cost_estimate !== undefined
+					? ` · Costo puesto est.: ${Number(cost.unit_landed_cost_estimate).toFixed(2)} ${frappe.utils.escape_html(estimate.currency || "")}/u`
+					: cost?.unit_freight ? ` · Flete est.: ${Number(cost.unit_freight).toFixed(2)} ${frappe.utils.escape_html(estimate.currency || "")}/u` : "";
+				return `${frappe.utils.escape_html(item.purchase_order)} · ${frappe.utils.escape_html(item.item_code)} × ${Number(item.qty || 0)}; recibido ${Number(item.received_qty || 0)}, pendiente ${Number(item.qty_pending || 0)}${costText}`;
+			}).join("<br>");
+			const tracking = row.tracking_number ? frappe.utils.escape_html(row.tracking_number) : frappe.utils.escape_html(row.tracking_unavailable_reason || "Sin tracking indicado");
+			const warnings = (estimate.warnings || []).map((warning) => frappe.utils.escape_html(warning)).join("<br>");
+			const hasPending = (row.items || []).some((item) => Number(item.qty_pending || 0) > 0);
+			const costButton = this.state.purchase.canWriteShipments ? `<button type="button" class="btn btn-xs btn-default" data-cost-shipment="${frappe.utils.escape_html(row.name)}">Flete/costo</button>` : "";
+			const receiveButton = this.state.purchase.canReceiveShipments && hasPending ? `<button type="button" class="btn btn-xs btn-success" data-receive-shipment="${frappe.utils.escape_html(row.name)}">Recibir</button>` : "";
+			const hasReceived = (row.items || []).some((item) => Number(item.received_qty || 0) > 0);
+			const lcvButton = this.state.purchase.canCreateLandedCostVoucher && hasReceived
+				? `<button type="button" class="btn btn-xs btn-default" data-create-lcv="${frappe.utils.escape_html(row.name)}">Borrador de valoración</button>`
+				: "";
+			const updateButton = this.state.purchase.canWriteShipments ? `<button type="button" class="btn btn-xs btn-default" data-edit-shipment="${frappe.utils.escape_html(row.name)}">Actualizar</button>` : "";
+			return `<tr>
+				<td><strong>${frappe.utils.escape_html(row.name)}</strong></td>
+				<td>${frappe.utils.escape_html(row.status || "")}</td>
+				<td>${frappe.utils.escape_html(row.receipt_status || "Pendiente")}</td>
+				<td>${frappe.utils.escape_html(row.carrier || "—")}<div class="small text-muted">${tracking}</div></td>
+				<td>${frappe.utils.escape_html(row.eta || "—")}</td>
+				<td class="small">${items || "—"}${warnings ? `<div class="text-warning mt-1">${warnings}</div>` : ""}</td>
+				<td><div style="display:flex;flex-wrap:wrap;gap:4px;">${updateButton}${costButton}${receiveButton}${lcvButton}</div></td>
+			</tr>`;
+		}).join(""));
+	}
+
+	openShipmentCostDialog(shipment) {
+		const currencies = this.state.purchase.currencies || [];
+		const accounts = this.state.purchase.expenseAccounts || [];
+		const currencyOptions = currencies.map((currency) => `<option value="${frappe.utils.escape_html(currency)}">${frappe.utils.escape_html(currency)}</option>`).join("");
+		const accountOptions = accounts.map((account) => `<option value="${frappe.utils.escape_html(account.name)}">${frappe.utils.escape_html(account.account_name || account.name)}</option>`).join("");
+		const renderChargeRow = (charge = {}) => `<tr data-cost-charge-row>
+			<td><select class="form-control input-sm" data-cost-charge="charge_type"><option ${charge.charge_type === "Flete" ? "selected" : ""}>Flete</option><option ${charge.charge_type === "Aduana" ? "selected" : ""}>Aduana</option><option ${charge.charge_type === "Seguro" ? "selected" : ""}>Seguro</option><option ${charge.charge_type === "Otro" ? "selected" : ""}>Otro</option></select></td>
+			<td><input class="form-control input-sm" data-cost-charge="description" value="${frappe.utils.escape_html(charge.description || "")}" /></td>
+			<td><input type="number" min="0" step="0.01" class="form-control input-sm" data-cost-charge="amount" value="${Number(charge.amount || 0)}" /></td>
+			<td><select class="form-control input-sm" data-cost-charge="currency">${currencyOptions}</select></td>
+			<td><input type="number" min="0.000000001" step="0.000001" class="form-control input-sm" data-cost-charge="exchange_rate" value="${Number(charge.exchange_rate || 0)}" /></td>
+			<td><select class="form-control input-sm" data-cost-charge="expense_account"><option value="">Sin imputación</option>${accountOptions}</select></td>
+			<td><button type="button" class="btn btn-xs btn-danger" data-remove-cost-charge>×</button></td>
+		</tr>`;
+		const basis = shipment.allocation_basis || "volume";
+		const basisOptions = [
+			["volume", "Volumen comparable por SKU"],
+			["value", "Valor de compra"],
+			["quantity", "Cantidad"],
+		].map(([value, label]) => `<option value="${value}" ${basis === value ? "selected" : ""}>${label}</option>`).join("");
+		const html = `<div class="form-group"><label>Base de reparto estimada</label><select class="form-control" id="cp-cost-basis">${basisOptions}</select></div>
+			<p class="small text-muted">La tasa se registra explícitamente y se conserva como dato histórico. Un Landed Cost Voucher solo se propondrá en borrador con cuenta de gasto aprobada.</p>
+			<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Tipo</th><th>Descripción</th><th>Monto</th><th>Moneda</th><th>Tasa a moneda compañía</th><th>Cuenta de gasto</th><th></th></tr></thead><tbody id="cp-cost-charge-tbody"></tbody></table></div>
+			<button type="button" class="btn btn-xs btn-default" id="cp-add-cost-charge">Agregar cargo</button>`;
+		const dialog = new frappe.ui.Dialog({
+			title: `Costo estimado · ${shipment.name}`,
+			fields: [{ fieldtype: "HTML", fieldname: "cost_editor", options: html }],
+			primary_action_label: "Guardar costo estimado",
+			primary_action: () => {
+				const charges = [];
+				dialog.$wrapper.find("[data-cost-charge-row]").each((_, tr) => {
+					const values = {};
+					$(tr).find("[data-cost-charge]").each((__, input) => {
+						values[$(input).attr("data-cost-charge")] = $(input).val();
+					});
+					const amount = Number(values.amount || 0);
+					if (amount > 0) charges.push({ ...values, amount, exchange_rate: Number(values.exchange_rate || 0) });
+				});
+				if (charges.some((charge) => !charge.currency || charge.exchange_rate <= 0)) {
+					return frappe.msgprint("Cada cargo debe tener moneda y tasa histórica mayor a cero.");
+				}
+				frappe.call({
+					method: "cima_ve.api.purchasing.update_shipment_costs",
+					args: { shipment: shipment.name, charges: JSON.stringify(charges), allocation_basis: dialog.$wrapper.find("#cp-cost-basis").val() },
+					freeze: true,
+					callback: (r) => {
+						if (!r.message?.ok) return;
+						dialog.hide();
+						this.wrapper.find("#cp-alert-area").html('<div class="alert alert-success">Costo estimado guardado; no se ha contabilizado una valoración.</div>');
+						this.refreshShipments();
+					},
+				});
+			},
+		});
+		dialog.show();
+		const tbody = dialog.$wrapper.find("#cp-cost-charge-tbody");
+		const existingCharges = shipment.charges || [];
+		const appendCharge = (charge = {}) => {
+			tbody.append(renderChargeRow(charge));
+			const row = tbody.find("[data-cost-charge-row]").last();
+			const currency = charge.currency || this.state.purchase.companyCurrency || "USD";
+			row.find('[data-cost-charge="currency"]').val(currency);
+			row.find('[data-cost-charge="expense_account"]').val(charge.expense_account || "");
+			const exchangeRate = charge.exchange_rate || (currency === this.state.purchase.companyCurrency ? 1 : "");
+			row.find('[data-cost-charge="exchange_rate"]').val(exchangeRate);
+		};
+		(existingCharges.length ? existingCharges : [{ charge_type: "Flete", currency: this.state.purchase.companyCurrency }]).forEach(appendCharge);
+		dialog.$wrapper.on("click", "#cp-add-cost-charge", () => appendCharge({ currency: this.state.purchase.companyCurrency }));
+		dialog.$wrapper.on("click", "[data-remove-cost-charge]", (e) => $(e.currentTarget).closest("tr").remove());
+	}
+
+	openShipmentReceiptDialog(shipment) {
+		const pendingLines = (shipment.items || []).filter((line) => Number(line.qty_pending || 0) > 0);
+		if (!pendingLines.length) return frappe.msgprint("Este embarque ya no tiene cantidades pendientes de recepción.");
+		const html = `<p class="small text-muted">Al confirmar se enviará una Purchase Receipt por orden de compra y ERPNext actualizará el inventario recibido. El tracking del transporte no se cambiará.</p>
+			<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Orden</th><th>Artículo</th><th>Pendiente en almacén</th><th>Cantidad de esta recepción</th></tr></thead><tbody>
+			${pendingLines.map((line) => `<tr><td>${frappe.utils.escape_html(line.purchase_order)}</td><td>${frappe.utils.escape_html(line.item_code)}</td><td>${Number(line.qty_pending)}</td><td><input type="number" min="0" max="${Number(line.qty_pending)}" step="0.0001" class="form-control input-sm" data-receipt-line="${frappe.utils.escape_html(line.name)}" value="0" /></td></tr>`).join("")}
+			</tbody></table></div>`;
+		const dialog = new frappe.ui.Dialog({
+			title: `Recepción de almacén · ${shipment.name}`,
+			fields: [{ fieldtype: "HTML", fieldname: "receipt_lines", options: html }],
+			primary_action_label: "Confirmar recepción",
+			primary_action: () => {
+				const lines = [];
+				dialog.$wrapper.find("[data-receipt-line]").each((_, input) => {
+					const qty = Number(input.value || 0);
+					if (qty > 0) lines.push({ shipment_line: input.dataset.receiptLine, qty });
+				});
+				if (!lines.length) return frappe.msgprint("Indica al menos una cantidad recibida.");
+				const requestIds = this.state.purchase.receiptRequestIds;
+				requestIds[shipment.name] = requestIds[shipment.name] || this.newReceiptRequestId();
+				frappe.call({
+					method: "cima_ve.api.purchasing.receive_shipment",
+					args: { shipment: shipment.name, request_id: requestIds[shipment.name], lines: JSON.stringify(lines) },
+					freeze: true,
+					freeze_message: "Registrando Purchase Receipt y actualizando inventario...",
+					callback: (r) => {
+						if (!r.message?.ok) return;
+						delete requestIds[shipment.name];
+						dialog.hide();
+						const receipts = (r.message.purchase_receipts || []).map((name) => frappe.utils.escape_html(name)).join(", ");
+						this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-success">Recepción guardada${receipts ? `: ${receipts}` : ""}. Estado de recepción: ${frappe.utils.escape_html(r.message.receipt_status || "actualizada")}.</div>`);
+						this.refreshOpenPurchaseOrderItems();
+						this.refreshShipments();
+					},
+				});
+			},
+		});
+		dialog.show();
+	}
+
+	createLandedCostVoucherDraft(shipment) {
+		frappe.confirm(
+			"Se preparará un Landed Cost Voucher en borrador con reparto manual por línea. No se enviará ni cambiará la valoración hasta que administración lo revise y lo envíe en ERPNext.",
+			() => frappe.call({
+				method: "cima_ve.api.purchasing.create_landed_cost_voucher_draft",
+				args: { shipment: shipment.name },
+				freeze: true,
+				freeze_message: "Conciliando cargos y recepciones...",
+				callback: (r) => {
+					if (r.message?.estimate_only) {
+						this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-warning">${frappe.utils.escape_html(r.message.warning || "El esquema no permite reparto manual exacto; se conserva solo la estimación.")}</div>`);
+						return;
+					}
+					if (!r.message?.ok) return;
+					const name = frappe.utils.escape_html(r.message.landed_cost_voucher);
+					const warnings = (r.message.warnings || []).map((warning) => frappe.utils.escape_html(warning)).join("<br>");
+					const reused = r.message.reused ? "Ya existe el comprobante vinculado." : "Borrador creado; no se ha contabilizado la valoración.";
+					this.wrapper.find("#cp-alert-area").html(`<div class="alert alert-info">${reused} <button type="button" class="btn btn-xs btn-default" data-open-lcv="${name}">Abrir ${name}</button>${warnings ? `<div class="text-warning mt-2">${warnings}</div>` : ""}</div>`);
+					this.refreshShipments();
+				},
+			}),
+		);
+	}
+
+	newReceiptRequestId() {
+		if (window.crypto?.randomUUID) return window.crypto.randomUUID().replace(/-/g, "");
+		return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+	}
+
+	openSupplierDialog() {
+		const purchase = this.state.purchase;
+		const dialog = new frappe.ui.Dialog({
+			title: "Registrar proveedor",
+			fields: [
+				{ label: "Nombre del proveedor", fieldname: "supplier_name", fieldtype: "Data", reqd: 1 },
+				{ label: "Tipo", fieldname: "supplier_type", fieldtype: "Select", options: "Company\nIndividual", default: "Company", reqd: 1 },
+				{ label: "Grupo", fieldname: "supplier_group", fieldtype: "Link", options: "Supplier Group", reqd: 1 },
+				{ label: "País", fieldname: "country", fieldtype: "Link", options: "Country", reqd: 1 },
+				{ label: "Moneda de compra", fieldname: "currency", fieldtype: "Link", options: "Currency", default: "USD", reqd: 1 },
+				{ label: "Correo", fieldname: "email", fieldtype: "Data" },
+				{ label: "Teléfono", fieldname: "phone", fieldtype: "Data" },
+				{ label: "Condiciones de pago (plantilla o nota)", fieldname: "payment_terms", fieldtype: "Data" },
+			],
+			primary_action_label: "Guardar proveedor",
+			primary_action: (values) => {
+				frappe.call({
+					method: "cima_ve.api.purchasing.create_supplier",
+					args: { payload: JSON.stringify(values) },
+					freeze: true,
+					callback: (r) => {
+						if (!r.message?.ok) return;
+						dialog.hide();
+						frappe.show_alert({ message: "Proveedor registrado", indicator: "green" });
+						purchase.loaded = false;
+						this.loadPurchasingBootstrap(r.message.supplier);
+					},
+				});
+			},
+		});
+		dialog.show();
+	}
+
+	showSupplierHistory() {
+		const supplier = this.wrapper.find("#cp-purchase-supplier").val();
+		if (!supplier) return frappe.msgprint("Selecciona un proveedor para consultar su historial.");
+		frappe.call({
+			method: "cima_ve.api.purchasing.get_supplier_history",
+			args: { supplier },
+			freeze: true,
+			callback: (r) => {
+				if (!r.message) return;
+				const history = r.message;
+				const table = (title, rows, columns) => `<h5>${title}</h5>${rows.length ? `<div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr>${columns.map((col) => `<th>${col.label}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((col) => `<td>${frappe.utils.escape_html(String(row[col.key] ?? "—"))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<p class="small text-muted">Sin documentos.</p>'}`;
+				const contactSummary = (history.contacts || []).map((contact) => [contact.first_name, contact.email_id, contact.mobile_no].filter(Boolean).map((value) => frappe.utils.escape_html(String(value))).join(" · ")).join("<br>") || "Sin contactos registrados";
+				const html = `<div style="max-height:65vh;overflow:auto;"><p><strong>${frappe.utils.escape_html(history.supplier_name)}</strong></p>
+					<p class="small text-muted">${frappe.utils.escape_html(history.supplier_group || "")} · ${frappe.utils.escape_html(history.country || "")} · ${frappe.utils.escape_html(history.default_currency || "")}<br>Condiciones: ${frappe.utils.escape_html(history.payment_terms || "Sin registrar")}<br>${contactSummary}</p>
+					${table("Órdenes de compra", history.orders || [], [{ key: "name", label: "Orden" }, { key: "transaction_date", label: "Fecha" }, { key: "status", label: "Estado" }, { key: "grand_total", label: "Total" }, { key: "currency", label: "Moneda" }])}
+					${table("Recepciones", history.receipts || [], [{ key: "name", label: "Recepción" }, { key: "posting_date", label: "Fecha" }, { key: "status", label: "Estado" }, { key: "grand_total", label: "Total" }, { key: "currency", label: "Moneda" }])}
+					${table("Facturas registradas", history.invoices || [], [{ key: "name", label: "Factura" }, { key: "posting_date", label: "Fecha" }, { key: "status", label: "Estado" }, { key: "grand_total", label: "Total" }, { key: "currency", label: "Moneda" }])}
+					${table("Productos recibidos", history.products || [], [{ key: "item_code", label: "SKU" }, { key: "item_name", label: "Producto" }, { key: "received_qty", label: "Cantidad recibida" }, { key: "receipt_line_count", label: "Líneas recibidas" }])}
+					<h5>Ventas globales de esos productos</h5><p class="small text-muted">${frappe.utils.escape_html(history.sales_note || "")}</p>
+					${table("Desempeño comercial no atribuido al proveedor", history.product_sales || [], [{ key: "company", label: "Empresa" }, { key: "currency", label: "Moneda base" }, { key: "item_code", label: "SKU" }, { key: "qty", label: "Unidades netas" }, { key: "net_amount", label: "Venta neta" }])}</div>`;
+				const dialog = new frappe.ui.Dialog({ title: `Historial · ${history.supplier_name}`, fields: [{ fieldtype: "HTML", fieldname: "history", options: html }], primary_action_label: "Cerrar", primary_action: () => dialog.hide() });
+				dialog.show();
+			},
+		});
+	}
+
+	openShipmentDialog(shipment) {
+		const dialog = new frappe.ui.Dialog({
+			title: `Actualizar ${shipment.name}`,
+			fields: [
+				{ label: "Estado", fieldname: "status", fieldtype: "Select", options: "Borrador\nEn tránsito\nLlegado a puerto\nEn aduana\nEn destino\nIncidente", default: shipment.status, reqd: 1 },
+				{ label: "Transportista", fieldname: "carrier", fieldtype: "Data", default: shipment.carrier || "" },
+				{ label: "Número de tracking", fieldname: "tracking_number", fieldtype: "Data", default: shipment.tracking_number || "" },
+				{ label: "Motivo si no hay tracking", fieldname: "tracking_unavailable_reason", fieldtype: "Data", default: shipment.tracking_unavailable_reason || "" },
+				{ label: "Llegada estimada (ETA)", fieldname: "eta", fieldtype: "Date", default: shipment.eta || "" },
+				{ label: "Notas internas", fieldname: "notes", fieldtype: "Small Text", default: shipment.notes || "" },
+			],
+			primary_action_label: "Guardar seguimiento",
+			primary_action: (values) => {
+				frappe.call({
+					method: "cima_ve.api.purchasing.update_shipment",
+					args: { shipment: shipment.name, ...values },
+					freeze: true,
+					callback: (r) => {
+						if (!r.message?.ok) return;
+						dialog.hide();
+						this.refreshShipments();
+					},
+				});
+			},
+		});
+		dialog.show();
 	}
 
 	loadProducts(query) {

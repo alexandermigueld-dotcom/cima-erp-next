@@ -5,7 +5,14 @@ frappe.pages["venta-rapida"].on_page_load = function (wrapper) {
 		single_column: true,
 	});
 
-	new CimaSellerPortal(page, wrapper);
+	wrapper.cimaSellerPortal = new CimaSellerPortal(page, wrapper);
+};
+
+frappe.pages["venta-rapida"].on_page_show = function (wrapper) {
+	const draft = frappe.cimaClientPackageDraft;
+	if (!draft || !wrapper.cimaSellerPortal) return;
+	delete frappe.cimaClientPackageDraft;
+	wrapper.cimaSellerPortal.offerClientPackageDraft(draft);
 };
 
 class CimaSellerPortal {
@@ -40,6 +47,7 @@ class CimaSellerPortal {
 			cart: [],
 			inventoryItems: [],
 			lastInvoiceResult: null,
+			clientPackageDraft: false,
 		};
 		this._pricingSeq = 0;
 		this._pricingTimer = null;
@@ -53,6 +61,43 @@ class CimaSellerPortal {
 		this.syncAdminVisibility();
 		this.loadBootstrap();
 		this.loadCustomers("");
+	}
+
+	offerClientPackageDraft(draft) {
+		if (!this._inventoryReady) {
+			this.pendingClientPackageDraft = draft;
+			return;
+		}
+		if (!this.isAdmin() || !draft.items?.length) return;
+		const apply = () => {
+			clearTimeout(this._pricingTimer);
+			this._pricingSeq += 1;
+			this.state.clientPackageDraft = true;
+			this.state.selectedCustomer = draft.customer;
+			this.state.cart = draft.items.map((row) => ({
+				item_code: row.item_code, item_name: row.item_name, qty: Number(row.qty), rate: 0,
+			}));
+			this.state.priceList = draft.price_list;
+			this.state.warehouse = draft.warehouse;
+			this.state.dueDate = "";
+			this.state.manualDiscountEnabled = false;
+			this.state.manualDiscountPct = 0;
+			this.wrapper.find("#cima-price-list, #cima-inv-price-list").val(draft.price_list);
+			this.wrapper.find("#cima-warehouse, #cima-inv-warehouse").val(draft.warehouse);
+			this.wrapper.find("#cima-customer-search").val(draft.customer_name || draft.customer);
+			this.wrapper.find("#cima-due-date, #cima-customer-email").val("");
+			this.wrapper.find("#cima-enable-discount").prop("checked", false);
+			this.wrapper.find("#cima-discount-pct").val("0");
+			this.wrapper.find("#cima-manual-discount-box").hide();
+			this.switchTab("facturar");
+			this.loadCustomers(draft.customer);
+			this.loadInventory();
+			this.renderCart();
+			this.refreshCartPricing();
+			this.wrapper.find("#cima-result-area").html('<div class="alert alert-info">Paquete editable. Revisa los precios y cantidades actuales antes de confirmar; aún no se ha emitido ninguna nota.</div>');
+		};
+		if (this.state.cart.length) frappe.confirm("¿Reemplazar el carrito actual por el paquete sugerido?", apply);
+		else apply();
 	}
 
 	isAdmin() {
@@ -299,6 +344,7 @@ class CimaSellerPortal {
 			clearTimeout(this._pricingTimer);
 			this._pricingSeq += 1;
 			this.state.cart = [];
+			this.state.clientPackageDraft = false;
 			this.state.manualDiscountEnabled = false;
 			this.state.manualDiscountPct = 0;
 			root.find("#cima-enable-discount").prop("checked", false);
@@ -460,6 +506,7 @@ class CimaSellerPortal {
 		root.on("click", "[data-remove-item]", (e) => {
 			const code = $(e.currentTarget).attr("data-remove-item");
 			this.state.cart = this.state.cart.filter((c) => c.item_code !== code);
+			if (!this.state.cart.length) this.state.clientPackageDraft = false;
 			this.renderCart();
 			this.refreshCartPricing();
 		});
@@ -562,6 +609,11 @@ class CimaSellerPortal {
 				this._inventoryReady = true;
 				this.loadInventory();
 				this.updateSummaryFromCart();
+				if (this.pendingClientPackageDraft) {
+					const draft = this.pendingClientPackageDraft;
+					this.pendingClientPackageDraft = null;
+					this.offerClientPackageDraft(draft);
+				}
 			},
 		});
 	}
@@ -1136,6 +1188,7 @@ class CimaSellerPortal {
 			fecha_vencimiento: dueDate,
 			manual_discount_enabled: this.state.manualDiscountEnabled ? 1 : 0,
 			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
+			client_package: this.state.clientPackageDraft ? 1 : 0,
 		};
 		if (this.isAdmin() && this.state.selectedSellerUser) {
 			submitArgs.seller_user = this.state.selectedSellerUser;
@@ -1152,6 +1205,7 @@ class CimaSellerPortal {
 				if (r.message) {
 					this.state.lastInvoiceResult = r.message;
 					this.state.cart = [];
+					this.state.clientPackageDraft = false;
 					this.state.dueDate = "";
 					this.wrapper.find("#cima-due-date").val("");
 					this.state.manualDiscountEnabled = false;

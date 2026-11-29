@@ -2,10 +2,15 @@ import json
 import pathlib
 import sys
 import unittest
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from cima_ve.services.client_consumption_service import compute_client_consumption
+from cima_ve.services.client_consumption_service import (
+    build_customer_package_suggestions,
+    compute_client_consumption,
+    compute_client_profile,
+)
 from cima_ve.services.delivery_note_service import (
     DEFAULT_COMMISSION_RULES,
     DEFAULT_NOTIFICATION_EMAILS,
@@ -28,10 +33,252 @@ from cima_ve.services.delivery_note_service import (
     summarize_delivery_notes,
     summarize_seller_commissions,
     validate_due_date,
+    validate_package_discount_margin,
 )
 
 
 class DeliveryNotesAndClientConsumptionTests(unittest.TestCase):
+    def test_quick_sale_customer_search_prioritizes_exact_package_customer(self) -> None:
+        from cima_ve.api import seller_pos as seller_pos_api
+
+        frappe = SimpleNamespace(
+            db=SimpleNamespace(exists=Mock(return_value="CUST-123")),
+            get_list=Mock(return_value=[{"name": "CUST-123", "customer_name": "Cliente exacto"}]),
+            get_all=Mock(),
+        )
+        with patch.dict(sys.modules, {"frappe": frappe}):
+            rows = seller_pos_api.search_customers("CUST-123")
+        self.assertEqual(rows[0]["name"], "CUST-123")
+        frappe.get_list.assert_called_once()
+        self.assertEqual(frappe.get_list.call_args.kwargs["filters"], {"name": "CUST-123"})
+        frappe.get_all.assert_not_called()
+
+    def test_package_discount_margin_requires_reliable_cost_and_minimum(self) -> None:
+        result = validate_package_discount_margin(100, 80, 15)
+        self.assertEqual(result["margin_pct"], 20)
+        with self.assertRaisesRegex(ValueError, "por debajo del mínimo"):
+            validate_package_discount_margin(90, 80, 15)
+        with self.assertRaisesRegex(ValueError, "costo confiable"):
+            validate_package_discount_margin(100, 0, 15)
+
+    def test_customer_package_suggestions_require_stock_and_margin_safe_discount(self) -> None:
+        baskets = [
+            {"transaction_id": "DN-1", "currency": "USD", "items": [{"item_code": "A", "qty": 2}, {"item_code": "B", "qty": 1}]},
+            {"transaction_id": "DN-2", "currency": "USD", "items": [{"item_code": "A", "qty": 2}, {"item_code": "B", "qty": 1}]},
+            {"transaction_id": "DN-3", "currency": "USD", "items": [{"item_code": "A", "qty": 1}, {"item_code": "B", "qty": 1}]},
+        ]
+        inventory = [
+            {"item_code": "A", "item_name": "Producto A", "stock_qty": 5, "price": 100, "currency": "USD", "unit_cost_price_currency": 60, "cost_reliable": True},
+            {"item_code": "B", "item_name": "Producto B", "stock_qty": 3, "price": 50, "currency": "USD", "unit_cost_price_currency": 40, "cost_reliable": True},
+        ]
+        packages = build_customer_package_suggestions(
+            baskets,
+            inventory,
+            auto_discount_tiers=[{"label": "Paquete 5%", "min_amount": 200, "max_amount": 300, "discount_percentage": 5}],
+            minimum_margin_pct=15,
+        )
+        recurrent = next(package for package in packages if package["package_id"].startswith("recurrent-"))
+        self.assertEqual(recurrent["recurrence_count"], 3)
+        self.assertTrue(recurrent["available"])
+        self.assertTrue(recurrent["discount_eligible"])
+        self.assertEqual(recurrent["suggested_discount_pct"], 5)
+        self.assertGreaterEqual(recurrent["estimated_margin_pct"], 15)
+        self.assertTrue(recurrent["editable"])
+        signatures = [tuple(sorted(item["item_code"] for item in package["items"])) for package in packages]
+        self.assertEqual(len(signatures), len(set(signatures)))
+
+        inventory[0]["stock_qty"] = 1
+        inventory[1]["cost_reliable"] = False
+        inventory[1]["unit_cost_price_currency"] = None
+        restricted = build_customer_package_suggestions(
+            baskets,
+            inventory,
+            auto_discount_tiers=[{"label": "Paquete 5%", "min_amount": 200, "max_amount": 300, "discount_percentage": 5}],
+            minimum_margin_pct=15,
+        )
+        recurrent_restricted = next(package for package in restricted if package["package_id"].startswith("recurrent-"))
+        self.assertFalse(recurrent_restricted["available"])
+        self.assertFalse(recurrent_restricted["discount_eligible"])
+        self.assertEqual(recurrent_restricted["suggested_discount_pct"], 0)
+        self.assertTrue(recurrent_restricted["warnings"])
+
+    def test_customer_package_suggests_a_single_recurrent_product(self) -> None:
+        packages = build_customer_package_suggestions(
+            [
+                {"transaction_id": "DN-1", "items": [{"item_code": "A", "qty": 2}]},
+                {"transaction_id": "DN-2", "items": [{"item_code": "A", "qty": 3}]},
+            ],
+            [{"item_code": "A", "item_name": "Producto A", "stock_qty": 5, "price": 10, "currency": "USD"}],
+            min_recurrences=2,
+        )
+        self.assertEqual(len(packages), 1)
+        self.assertEqual(packages[0]["name"], "Producto recurrente")
+        self.assertEqual(packages[0]["items"][0]["qty"], 2.5)
+    def test_on_demand_client_profile_deduplicates_linked_invoice_and_reconstructs_cutoff(self) -> None:
+        delivery_notes = [
+            {"name": "DN-1", "docstatus": 1, "posting_date": "2026-01-05", "ve_ne_factura": "SINV-1", "customer": "C-1", "base_grand_total": 100, "base_currency": "USD", "seller_user": "ana", "seller_name": "Ana"},
+            {"name": "DN-2", "docstatus": 1, "posting_date": "2026-01-15", "customer": "C-1", "base_grand_total": 50, "base_currency": "USD", "seller_user": "bob", "seller_name": "Bob"},
+            {"name": "DN-3", "docstatus": 1, "posting_date": "2026-02-05", "ve_ne_factura": "SINV-3", "customer": "C-1", "base_grand_total": 200, "base_currency": "USD", "seller_user": "ana", "seller_name": "Ana"},
+        ]
+        invoices = [
+            {"name": "SINV-1", "docstatus": 1, "posting_date": "2026-01-06", "due_date": "2026-01-20", "customer": "C-1", "base_grand_total": 100, "base_currency": "USD", "seller_user": "ana"},
+            {"name": "SINV-2", "docstatus": 1, "posting_date": "2026-01-20", "due_date": "2026-01-30", "customer": "C-1", "base_grand_total": 80, "base_currency": "USD", "seller_user": "bob"},
+            {"name": "SINV-3", "docstatus": 1, "posting_date": "2026-02-06", "due_date": "2026-02-20", "customer": "C-1", "base_grand_total": 200, "base_currency": "USD", "seller_user": "ana"},
+            {"name": "SINV-RETURN", "docstatus": 1, "posting_date": "2026-03-01", "due_date": "2026-03-01", "customer": "C-1", "base_grand_total": 20, "base_currency": "USD", "is_return": 1, "return_against": "SINV-2"},
+        ]
+        payments = [
+            {"invoice": "SINV-1", "posting_date": "2026-01-20", "amount_base": 100},
+            {"invoice": "SINV-2", "posting_date": "2026-01-25", "amount_base": 30},
+            {"invoice": "SINV-2", "posting_date": "2026-02-05", "amount_base": 30},
+            {"invoice": "SINV-3", "posting_date": "2026-02-20", "amount_base": 100},
+            {"invoice": "SINV-3", "posting_date": "2026-03-01", "amount_base": 100},
+        ]
+        delivery_note_items = [
+            {"parent": "DN-1", "item_code": "A", "item_name": "Producto A", "qty": 2, "base_amount": 100},
+            {"parent": "DN-2", "item_code": "A", "item_name": "Producto A", "qty": 1, "base_amount": 50},
+            {"parent": "DN-3", "item_code": "B", "item_name": "Producto B", "qty": 1, "base_amount": 200},
+        ]
+        invoice_items = [
+            {"parent": "SINV-1", "item_code": "A", "item_name": "Producto A", "qty": 2, "base_amount": 100, "delivery_note": "DN-1"},
+            {"parent": "SINV-2", "item_code": "C", "item_name": "Producto C", "qty": 4, "base_amount": 80},
+            {"parent": "SINV-3", "item_code": "B", "item_name": "Producto B", "qty": 1, "base_amount": 200, "delivery_note": "DN-3"},
+        ]
+
+        profile = compute_client_profile(
+            delivery_notes,
+            invoices,
+            payments,
+            delivery_note_items,
+            invoice_items,
+            "2026-01-01",
+            "2026-02-28",
+            default_currency="USD",
+        )
+
+        metrics = profile["purchase_metrics"]
+        self.assertEqual(metrics["purchase_count"], 4)
+        self.assertEqual(metrics["distinct_purchase_dates"], 4)
+        self.assertEqual(metrics["average_days_between_purchases"], 10.3)
+        self.assertTrue(metrics["contact_recommended"])
+        self.assertEqual(metrics["suggested_seller"]["seller_name"], "Ana")
+        self.assertEqual(profile["billing"]["by_currency"], [{"currency": "USD", "amount": 380.0}])
+        self.assertEqual(profile["collections"]["by_currency"], [{"currency": "USD", "amount": 260.0}])
+        self.assertEqual(profile["balance_at_cutoff"]["by_currency"], [{"currency": "USD", "amount": 120.0}])
+        self.assertEqual(profile["credit_score"]["obligations_count"], 3)
+        self.assertEqual(profile["credit_score"]["value"], 6)
+        products = {row["item_code"]: row for row in profile["products"]}
+        self.assertEqual(products["A"]["qty"], 3)
+        self.assertEqual(products["B"]["qty"], 1)
+        self.assertEqual(products["C"]["qty"], 4)
+
+    def test_client_profile_suppresses_credit_score_when_sample_or_balance_is_unreliable(self) -> None:
+        profile = compute_client_profile(
+            delivery_notes=[],
+            invoices=[
+                {"name": "SINV-1", "docstatus": 1, "posting_date": "2026-02-01", "due_date": "2026-02-10", "base_grand_total": 100, "base_currency": "USD"},
+                {"name": "SINV-2", "docstatus": 1, "posting_date": "2026-02-02", "due_date": "2026-02-10", "base_grand_total": 100, "base_currency": "EUR"},
+                {"name": "SINV-3", "docstatus": 1, "posting_date": "2026-02-03", "due_date": "2026-02-10", "base_grand_total": 100, "base_currency": "USD"},
+            ],
+            payments=[],
+            delivery_note_items=[],
+            invoice_items=[],
+            from_date="2026-02-01",
+            to_date="2026-02-28",
+            balance_reliable=False,
+        )
+        self.assertEqual(profile["credit_score"]["label"], "Sin datos suficientes")
+        self.assertFalse(profile["balance_at_cutoff"]["reliable"])
+        self.assertIn("EUR", {row["currency"] for row in profile["billing"]["by_currency"]})
+
+    def test_client_profile_api_enforces_admin_and_uses_linked_native_records(self) -> None:
+        from cima_ve.api import client_consumption as api
+
+        class FrappeRow(dict):
+            def __getattr__(self, field):
+                try:
+                    return self[field]
+                except KeyError as exc:
+                    raise AttributeError(field) from exc
+
+        class FakeMeta:
+            @staticmethod
+            def has_field(_field):
+                return True
+
+        invoices = [
+            {
+                "name": "SINV-DN", "docstatus": 1, "posting_date": "2026-01-02", "due_date": "2026-01-15",
+                "customer": "C-1", "customer_name": "Cliente", "currency": "USD", "grand_total": 100,
+                "outstanding_amount": 0, "is_return": 0, "return_against": "", "total_qty": 2,
+                "conversion_rate": 1, "base_grand_total": 100, "base_outstanding_amount": 0,
+                "base_currency": "USD", "seller_user": "ana", "seller_name": "Ana", "delivery_note": "",
+            },
+            {
+                "name": "SINV-DIRECT", "docstatus": 1, "posting_date": "2026-01-10", "due_date": "2026-01-20",
+                "customer": "C-1", "customer_name": "Cliente", "currency": "USD", "grand_total": 50,
+                "outstanding_amount": 0, "is_return": 0, "return_against": "", "total_qty": 1,
+                "conversion_rate": 1, "base_grand_total": 50, "base_outstanding_amount": 0,
+                "base_currency": "USD", "seller_user": "bob", "seller_name": "Bob", "delivery_note": "",
+            },
+        ]
+        notes = [
+            {
+                "name": "DN-1", "docstatus": 1, "posting_date": "2026-01-01", "owner": "ana",
+                "customer": "C-1", "customer_name": "Cliente", "currency": "USD", "grand_total": 100,
+                "conversion_rate": 1, "base_grand_total": 100, "base_currency": "USD", "is_return": 0,
+                "ve_ne_factura": "SINV-DN", "seller_user": "ana", "seller_name": "Ana",
+            }
+        ]
+
+        def db_sql(query, *_args, **_kwargs):
+            if "FROM `tabSales Invoice` si" in query:
+                return [FrappeRow(row) for row in invoices]
+            if "FROM `tabDelivery Note` dn" in query:
+                return [FrappeRow(row) for row in notes]
+            if "FROM `tabPayment Entry Reference`" in query:
+                return [FrappeRow(invoice="SINV-DIRECT", posting_date="2026-01-11", amount_base=50)]
+            if "FROM `tabPayment Entry` payment" in query:
+                return [FrappeRow(posting_date="2026-01-11", amount_base=50, base_currency="USD")]
+            if "FROM `tabJournal Entry Account`" in query:
+                return [FrappeRow(count=0)]
+            return []
+
+        customer_doc = SimpleNamespace(
+            name="C-1",
+            customer_name="Cliente",
+            get=lambda field: "J-123" if field == "tax_id" else "",
+        )
+        frappe = SimpleNamespace(
+            only_for=Mock(),
+            get_doc=Mock(return_value=customer_doc),
+            has_permission=Mock(return_value=True),
+            get_meta=Mock(return_value=FakeMeta()),
+            get_list=Mock(return_value=[SimpleNamespace(default_currency="USD")]),
+            get_all=Mock(side_effect=lambda doctype, **_kwargs: (
+                [FrappeRow(parent="SINV-DIRECT", item_code="X", item_name="Producto X", qty=1, base_net_amount=50)]
+                if doctype == "Sales Invoice Item" else []
+            )),
+            db=SimpleNamespace(sql=Mock(side_effect=db_sql), table_exists=Mock(return_value=True)),
+        )
+        frappe_utils = SimpleNamespace(
+            getdate=lambda value: date.fromisoformat(str(value)[:10]),
+            today=lambda: "2026-01-31",
+            add_days=lambda value, days: (date.fromisoformat(str(value)[:10]) + timedelta(days=days)).isoformat(),
+        )
+        with (
+            patch.dict(sys.modules, {"frappe": frappe, "frappe.utils": frappe_utils}),
+            patch.object(api, "_get_customer_meetings", return_value={"upcoming": [], "overdue_open": [], "available": True}),
+            patch.object(api, "_build_customer_packages", return_value={"packages": []}),
+        ):
+            result = api.get_client_profile("C-1", "2026-01-01", "2026-01-31")
+
+        self.assertEqual(frappe.only_for.call_args.args, ("System Manager",))
+        self.assertEqual(result["purchase_metrics"]["purchase_count"], 2)
+        self.assertEqual(result["billing"]["by_currency"], [{"currency": "USD", "amount": 150.0}])
+        self.assertEqual(result["collections"]["by_currency"], [{"currency": "USD", "amount": 50.0}])
+        self.assertEqual(result["balance_at_cutoff"]["by_currency"], [{"currency": "USD", "amount": 100.0}])
+        self.assertEqual(result["customer"]["tax_id"], "J-123")
+
     def test_creation_notifications_are_deferred_until_commit(self) -> None:
         from cima_ve.api import delivery_notes as api
 
@@ -253,11 +500,25 @@ class DeliveryNotesAndClientConsumptionTests(unittest.TestCase):
         self.assertEqual(client["by_seller"][1]["total_amount"], 100.0)
         self.assertEqual(client["by_seller"][1]["pending_dn_amount"], 75.0)
 
+    def test_client_consumption_paginates_clients_and_keeps_full_summary(self) -> None:
+        invoices = [
+            {"customer": "C-1", "customer_name": "Cliente 1", "grand_total": 100, "owner": "a"},
+            {"customer": "C-2", "customer_name": "Cliente 2", "grand_total": 50, "owner": "b"},
+            {"customer": "C-3", "customer_name": "Cliente 3", "grand_total": 20, "owner": "c"},
+        ]
+        result = compute_client_consumption(invoices, page=2, page_size=1)
+        self.assertEqual(result["summary"]["total_customers"], 3)
+        self.assertEqual(result["summary"]["total_consumed"], 170)
+        self.assertEqual([row["customer"] for row in result["clients"]], ["C-2"])
+        self.assertEqual(result["pagination"], {"page": 2, "page_size": 1, "total_count": 3, "total_pages": 3})
+
     def test_pages_and_fixtures_markers_present(self) -> None:
         root = pathlib.Path(__file__).resolve().parent.parent
         ne_js = (root / "cima_ve" / "cima_ve" / "page" / "notas_entrega" / "notas_entrega.js").read_text(encoding="utf-8")
         cc_js = (root / "cima_ve" / "cima_ve" / "page" / "clientes_consumo" / "clientes_consumo.js").read_text(encoding="utf-8")
         vr_js = (root / "cima_ve" / "cima_ve" / "page" / "venta_rapida" / "venta_rapida.js").read_text(encoding="utf-8")
+        delivery_notes_api = (root / "cima_ve" / "api" / "delivery_notes.py").read_text(encoding="utf-8")
+        settings_schema = json.loads((root / "cima_ve" / "cima_ve" / "doctype" / "cima_ve_settings" / "cima_ve_settings.json").read_text(encoding="utf-8"))
         ws = json.loads((root / "cima_ve" / "fixtures" / "workspace.json").read_text(encoding="utf-8"))
 
         self.assertIn("register_client_payment", ne_js)
@@ -267,10 +528,21 @@ class DeliveryNotesAndClientConsumptionTests(unittest.TestCase):
         self.assertIn("screenshot_url", ne_js)
         self.assertIn("revert_delivery_note", ne_js)
         self.assertIn("get_client_consumption", cc_js)
+        self.assertIn("get_client_profile", cc_js)
+        self.assertIn("package_proposals", cc_js)
+        self.assertIn("data-open-meeting", cc_js)
+        self.assertIn("cc-page-next", cc_js)
+        self.assertIn("Sin datos suficientes", cc_js)
         self.assertIn("create_quick_delivery_note", vr_js)
         self.assertIn("cima-enable-discount", vr_js)
         self.assertIn("cima-discount-pct", vr_js)
+        self.assertIn("clientPackageDraft", vr_js)
+        self.assertIn("client_package", delivery_notes_api)
+        self.assertIn("validate_package_discount_margin", delivery_notes_api)
+        self.assertIn("_compute_reliable_dn_items_cost", delivery_notes_api)
+        self.assertIn("package_min_margin_pct", {field["fieldname"] for field in settings_schema["fields"]})
         self.assertIn("EMITIR NOTA DE ENTREGA", vr_js)
+        self.assertIn("package_min_margin_pct", {field["fieldname"] for field in settings_schema["fields"]})
 
         seller_links = {s["link_to"] for s in ws[0]["shortcuts"]}
         admin_links = {s["link_to"] for s in ws[1]["shortcuts"]}
