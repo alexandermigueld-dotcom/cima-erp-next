@@ -224,6 +224,26 @@ def classify_commission_notes(
                     "sale_amount_usd": sh_sale_amt,
                     "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
                     "commission_pct": float(n.get("commission_pct") or n.get("ve_ne_comision_pct") or 0.0),
+                    "commission_basis": str(n.get("commission_basis") or n.get("ve_ne_comision_base") or "sale"),
+                    "cost_total_usd": round(float(n.get("cost_total") or n.get("ve_ne_costo_total") or 0.0), 2),
+                    "margin_amount_usd": round(float(n.get("margin_amount") or n.get("ve_ne_margen_ganancia") or 0.0), 2),
+                    "external_part_cost": round(float(n.get("external_part_cost") or n.get("ve_ne_repuesto_externo_monto") or 0.0), 2),
+                    "external_part_detail": str(n.get("external_part_detail") or n.get("ve_ne_repuesto_externo_detalle") or "").strip(),
+                    "internal_parts_cost": round(float(n.get("internal_parts_cost") or n.get("ve_ne_repuestos_inventario_costo") or 0.0), 2),
+                    "internal_parts_detail": str(n.get("internal_parts_detail") or n.get("ve_ne_repuestos_inventario_detalle") or "").strip(),
+                    "service_parts_total_cost": round(
+                        float(n.get("service_parts_total_cost") or 0.0)
+                        or (
+                            float(n.get("external_part_cost") or n.get("ve_ne_repuesto_externo_monto") or 0.0)
+                            + float(n.get("internal_parts_cost") or n.get("ve_ne_repuestos_inventario_costo") or 0.0)
+                        ),
+                        2,
+                    ),
+                    "has_service_parts": bool(
+                        n.get("has_service_parts")
+                        or float(n.get("external_part_cost") or n.get("ve_ne_repuesto_externo_monto") or 0.0) > 0
+                        or float(n.get("internal_parts_cost") or n.get("ve_ne_repuestos_inventario_costo") or 0.0) > 0
+                    ),
                     "commission_usd_total": sh_comm_total,
                     "commission_usd_part": sh_usd_part,
                     "commission_bs_usd_equiv": sh_bs_eq,
@@ -279,6 +299,21 @@ def classify_commission_notes(
                     "client_paid_usd": paid_amount,
                     "client_remaining_usd": remaining_amount,
                     "commission_option": n.get("commission_option") or n.get("ve_ne_comision_opcion") or "",
+                    "commission_basis": str(n.get("commission_basis") or n.get("ve_ne_comision_base") or "sale"),
+                    "margin_amount_usd": round(float(n.get("margin_amount") or n.get("ve_ne_margen_ganancia") or 0.0), 2),
+                    "service_parts_total_cost": round(
+                        float(n.get("service_parts_total_cost") or 0.0)
+                        or (
+                            float(n.get("external_part_cost") or n.get("ve_ne_repuesto_externo_monto") or 0.0)
+                            + float(n.get("internal_parts_cost") or n.get("ve_ne_repuestos_inventario_costo") or 0.0)
+                        ),
+                        2,
+                    ),
+                    "has_service_parts": bool(
+                        n.get("has_service_parts")
+                        or float(n.get("external_part_cost") or n.get("ve_ne_repuesto_externo_monto") or 0.0) > 0
+                        or float(n.get("internal_parts_cost") or n.get("ve_ne_repuestos_inventario_costo") or 0.0) > 0
+                    ),
                     "commission_usd_total": sh_comm_total,
                     "proportional_partial_commission_usd": sh_prop_comm,
                 }

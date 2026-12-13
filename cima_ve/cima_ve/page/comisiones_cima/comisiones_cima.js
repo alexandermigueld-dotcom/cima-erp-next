@@ -282,13 +282,25 @@ class CimaComisionesPage {
 				const bcvLine = bcvPart > 0.009
 					? `<div class="small" style="color:#2563eb;font-weight:700;">$${bcvPart.toFixed(2)} a BCV${bcvBs > 0 ? ` <span style="font-weight:400;">(${this.formatBs(bcvBs)})</span>` : ""}</div>`
 					: "";
+				let svcPartsSub = "";
+				if (n.has_service_parts || n.commission_basis === "margin") {
+					const partsCost = Number(n.service_parts_total_cost || 0);
+					const marginVal = Number(n.margin_amount_usd || 0);
+					const tipBits = [];
+					if (n.internal_parts_detail) tipBits.push(`Inv: ${n.internal_parts_detail}`);
+					if (Number(n.external_part_cost || 0) > 0) {
+						tipBits.push(`Ext ($${Number(n.external_part_cost).toFixed(2)}): ${n.external_part_detail || ""}`);
+					}
+					const tipEsc = frappe.utils.escape_html(tipBits.join(" | "));
+					svcPartsSub = `<div class="small" style="color:#0f766e;" title="${tipEsc}">🔧 -$${partsCost.toFixed(2)} · Margen $${marginVal.toFixed(2)}</div>`;
+				}
 				return `
 					<tr>
 						<td><strong>${frappe.utils.escape_html(n.delivery_note)}</strong>${priorTag}${sharedTag}</td>
 						<td>${frappe.utils.escape_html(n.customer_name)}</td>
 						<td>${frappe.utils.escape_html(n.paid_date || n.posting_date)}<div class="small text-muted">Emisión: ${frappe.utils.escape_html(n.posting_date || "")}</div></td>
 						<td>${frappe.utils.escape_html(n.commission_option || "")}<div class="small text-muted">${frappe.utils.escape_html(n.payment_method || "")}</div></td>
-						<td class="text-right">$${Number(n.sale_amount_usd || 0).toFixed(2)}</td>
+						<td class="text-right">$${Number(n.sale_amount_usd || 0).toFixed(2)}${svcPartsSub}</td>
 						<td class="text-right"><strong>$${Number(n.commission_usd_total || 0).toFixed(2)}</strong>${divisaLine}${bcvLine}</td>
 						<td>${proofBadge}</td>
 					</tr>

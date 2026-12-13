@@ -642,6 +642,77 @@
   "read_only": 1
  },
  {
+  "default": "sale",
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_comision_base",
+  "fieldtype": "Data",
+  "insert_after": "ve_ne_comision_monto",
+  "label": "Base de Comisión",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_comision_base",
+  "read_only": 1
+ },
+ {
+  "default": "0",
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_repuesto_externo_monto",
+  "fieldtype": "Float",
+  "insert_after": "ve_ne_comision_base",
+  "label": "Inversión Repuesto Externo ($)",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_repuesto_externo_monto",
+  "precision": "2",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_repuesto_externo_detalle",
+  "fieldtype": "Small Text",
+  "insert_after": "ve_ne_repuesto_externo_monto",
+  "label": "Detalle Repuesto / Proveedor Externo",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_repuesto_externo_detalle",
+  "read_only": 1
+ },
+ {
+  "default": "0",
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_repuestos_inventario_costo",
+  "fieldtype": "Float",
+  "insert_after": "ve_ne_repuesto_externo_detalle",
+  "label": "Costo Repuestos Inventario ($)",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_repuestos_inventario_costo",
+  "precision": "2",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_repuestos_inventario_detalle",
+  "fieldtype": "Small Text",
+  "insert_after": "ve_ne_repuestos_inventario_costo",
+  "label": "Repuestos Descontados de Inventario",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_repuestos_inventario_detalle",
+  "read_only": 1
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_repuestos_stock_entry",
+  "fieldtype": "Data",
+  "insert_after": "ve_ne_repuestos_inventario_detalle",
+  "label": "Salida de Inventario Repuestos (Stock Entry)",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_repuestos_stock_entry",
+  "read_only": 1
+ },
+ {
   "default": "0",
   "doctype": "Custom Field",
   "dt": "Delivery Note",

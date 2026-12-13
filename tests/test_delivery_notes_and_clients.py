@@ -675,13 +675,16 @@ class DeliveryNotesAndClientConsumptionTests(unittest.TestCase):
         self.assertIn("Tienda Web", ne_js)
 
     def test_margin_commissions_and_seller_summary(self) -> None:
-        # Default configurable rules: Meta Ads 7%, Detal 8%, Mayor 10%
+        # Default configurable rules: Meta Ads 7%, Detal 8%, Mayor 10%, Servicio Técnico 50% (Margen)
         rules = parse_commission_rules(None)
-        self.assertEqual(len(rules), 3)
+        self.assertEqual(len(rules), 4)
         self.assertEqual(resolve_commission_rule("Meta Ads", rules)["percentage"], 7.0)
         self.assertEqual(resolve_commission_rule("Detal 8%", rules)["percentage"], 8.0)
         mayor = resolve_commission_rule("Mayor", rules)
         self.assertEqual(mayor["percentage"], 10.0)
+        tech = resolve_commission_rule("Servicio Técnico", rules)
+        self.assertEqual(tech["percentage"], 50.0)
+        self.assertEqual(tech["basis"], "margin")
 
         # Custom configurable rule added in settings
         custom = parse_commission_rules(

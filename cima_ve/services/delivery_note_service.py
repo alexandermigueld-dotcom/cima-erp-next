@@ -312,9 +312,10 @@ def compute_historical_bs_payment(
 
 
 DEFAULT_COMMISSION_RULES: list[dict] = [
-    {"label": "Meta Ads 7%", "channel": "Meta Ads", "percentage": 7.0},
-    {"label": "Detal 8%", "channel": "Detal", "percentage": 8.0},
-    {"label": "Mayor 10%", "channel": "Mayor", "percentage": 10.0},
+    {"label": "Meta Ads 7%", "channel": "Meta Ads", "percentage": 7.0, "basis": "sale"},
+    {"label": "Detal 8%", "channel": "Detal", "percentage": 8.0, "basis": "sale"},
+    {"label": "Mayor 10%", "channel": "Mayor", "percentage": 10.0, "basis": "sale"},
+    {"label": "Servicio Técnico 50% (Margen)", "channel": "Servicio Técnico", "percentage": 50.0, "basis": "margin"},
 ]
 
 NON_COMMISSION_CHANNELS: set[str] = {
@@ -346,6 +347,35 @@ def is_non_commission_channel(
         ):
             return True
     return False
+
+
+def resolve_commission_basis(
+    rule_or_basis: dict | str | None = None,
+    commission_option: str | None = "",
+    sales_channel: str | None = "",
+) -> str:
+    """Devuelve 'margin' si la regla/canal liquida sobre margen neto (ej. Servicio Técnico), o 'sale' si liquida sobre venta neta."""
+    if isinstance(rule_or_basis, dict):
+        raw_basis = str(rule_or_basis.get("basis") or "").strip().lower()
+        if raw_basis in {"margin", "margen"}:
+            return "margin"
+        if raw_basis in {"sale", "venta"}:
+            return "sale"
+        hint = f"{rule_or_basis.get('label') or ''} {rule_or_basis.get('channel') or ''}".lower()
+        if "margen" in hint or "servicio t" in hint or "técnico" in hint or "tecnico" in hint:
+            return "margin"
+        return "sale"
+
+    raw_str = str(rule_or_basis or "").strip().lower()
+    if raw_str in {"margin", "margen"}:
+        return "margin"
+    if raw_str in {"sale", "venta"}:
+        return "sale"
+
+    combined = f"{commission_option or ''} {sales_channel or ''}".lower()
+    if "margen" in combined or "servicio t" in combined or "técnico" in combined or "tecnico" in combined:
+        return "margin"
+    return "sale"
 
 
 def parse_commission_rules(raw_rules: str | list | None) -> list[dict]:
@@ -381,7 +411,8 @@ def parse_commission_rules(raw_rules: str | list | None) -> list[dict]:
         except (TypeError, ValueError):
             pct = 0.0
         pct = round(min(max(pct, 0.0), 100.0), 2)
-        rules.append({"label": label, "channel": channel or label, "percentage": pct})
+        basis = resolve_commission_basis(row)
+        rules.append({"label": label, "channel": channel or label, "percentage": pct, "basis": basis})
     return rules or [dict(r) for r in DEFAULT_COMMISSION_RULES]
 
 
@@ -404,19 +435,93 @@ def compute_margin_commission(
     net_sale_amount: float,
     total_cost: float,
     commission_pct: float,
+    basis: str = "sale",
 ) -> dict:
-    """Calcula la comisión del vendedor sobre el precio de venta neto (conservando costo y margen informativos)."""
+    """Calcula la comisión del vendedor/técnico:
+    - basis='sale' (default): comisión sobre el precio de venta neto (conservando costo y margen informativos).
+    - basis='margin' (Servicio Técnico): comisión sobre el margen neto positivo max(venta - costo, 0).
+    """
     net_sale = round(max(float(net_sale_amount or 0.0), 0.0), 2)
     cost = round(max(float(total_cost or 0.0), 0.0), 2)
     margin = round(net_sale - cost, 2)
     pct = round(min(max(float(commission_pct or 0.0), 0.0), 100.0), 2)
-    commission = round(net_sale * (pct / 100.0), 2)
+    clean_basis = "margin" if str(basis or "").strip().lower() in {"margin", "margen"} else "sale"
+    if clean_basis == "margin":
+        base_amount = round(max(margin, 0.0), 2)
+    else:
+        base_amount = net_sale
+    commission = round(base_amount * (pct / 100.0), 2)
     return {
         "net_sale_amount": net_sale,
         "total_cost": cost,
         "margin_amount": margin,
         "commission_pct": pct,
+        "commission_basis": clean_basis,
+        "commission_base_amount": base_amount,
         "commission_amount": commission,
+    }
+
+
+def parse_service_parts_input(
+    internal_parts: str | list[dict] | None = None,
+    external_cost: float | str | None = 0.0,
+    external_detail: str | None = "",
+) -> dict:
+    """Valida y normaliza los repuestos internos (inventario) y la inversión externa de Servicio Técnico."""
+    parsed_parts = internal_parts
+    if isinstance(parsed_parts, str):
+        raw_str = parsed_parts.strip()
+        if not raw_str:
+            parsed_parts = []
+        else:
+            try:
+                parsed_parts = json.loads(raw_str)
+            except Exception as exc:
+                raise ValueError("El formato de los repuestos de inventario no es válido.") from exc
+
+    if parsed_parts is None:
+        parsed_parts = []
+    if not isinstance(parsed_parts, list):
+        raise ValueError("Los repuestos de inventario deben enviarse como una lista.")
+
+    merged_qty: dict[str, float] = {}
+    ordered_codes: list[str] = []
+    for idx, row in enumerate(parsed_parts, start=1):
+        if not isinstance(row, dict):
+            raise ValueError(f"Repuesto interno #{idx} inválido.")
+        code = str(row.get("item_code") or "").strip()
+        if not code:
+            raise ValueError(f"Repuesto interno #{idx}: falta el código de producto.")
+        try:
+            qty = float(row.get("qty") if row.get("qty") is not None else 1.0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Repuesto interno {code}: la cantidad debe ser numérica.") from exc
+        if qty <= 0:
+            raise ValueError(f"Repuesto interno {code}: la cantidad debe ser mayor a cero.")
+        if code not in merged_qty:
+            ordered_codes.append(code)
+            merged_qty[code] = 0.0
+        merged_qty[code] = round(merged_qty[code] + qty, 4)
+
+    normalized_parts = [{"item_code": code, "qty": merged_qty[code]} for code in ordered_codes]
+
+    try:
+        ext_cost = float(external_cost if external_cost not in (None, "") else 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("El monto de inversión del repuesto externo debe ser un número válido.") from exc
+    if ext_cost < 0:
+        raise ValueError("El monto de inversión del repuesto externo no puede ser negativo.")
+    ext_cost = round(ext_cost, 2)
+
+    ext_detail = " ".join(str(external_detail or "").strip().split())
+    if ext_cost > 0 and not ext_detail:
+        raise ValueError("Indica una descripción breve del repuesto / proveedor externo (ej. Pantalla Samsung A15 - Proveedor X).")
+
+    return {
+        "internal_parts": normalized_parts,
+        "external_cost": ext_cost,
+        "external_detail": ext_detail,
+        "has_parts": bool(normalized_parts or ext_cost > 0),
     }
 
 
@@ -840,9 +945,28 @@ def summarize_delivery_notes(notes: list[dict], reference_date: date | str | Non
         item["commission_excluded"] = excluded_by_channel
         item["commission_option"] = comm_option
         item["commission_pct"] = comm_pct
+        item["commission_basis"] = resolve_commission_basis(
+            row.get("ve_ne_comision_base"),
+            comm_option,
+            row.get("canal_venta"),
+        )
         item["cost_total"] = cost_total
         item["margin_amount"] = margin_amount
         item["commission_amount"] = comm_amount
+
+        ext_part_cost = round(float(row.get("ve_ne_repuesto_externo_monto") or 0.0), 2)
+        ext_part_detail = str(row.get("ve_ne_repuesto_externo_detalle") or "").strip()
+        int_parts_cost = round(float(row.get("ve_ne_repuestos_inventario_costo") or 0.0), 2)
+        int_parts_detail = str(row.get("ve_ne_repuestos_inventario_detalle") or "").strip()
+        int_parts_se = str(row.get("ve_ne_repuestos_stock_entry") or "").strip()
+        svc_parts_total = round(ext_part_cost + int_parts_cost, 2)
+        item["external_part_cost"] = ext_part_cost
+        item["external_part_detail"] = ext_part_detail
+        item["internal_parts_cost"] = int_parts_cost
+        item["internal_parts_detail"] = int_parts_detail
+        item["internal_parts_stock_entry"] = int_parts_se
+        item["service_parts_total_cost"] = svc_parts_total
+        item["has_service_parts"] = bool(svc_parts_total > 0 or int_parts_se or ext_part_detail)
 
         exchange_rate_used = round(float(row.get("ve_ne_tasa_cambio") or 0.0), 4)
         paid_bs = round(float(row.get("ve_ne_monto_pagado_bs") or 0.0), 2)
