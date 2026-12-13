@@ -55,9 +55,15 @@ class CimaSellerPortal {
 			lastInvoiceResult: null,
 			lastQuotationResult: null,
 			clientPackageDraft: false,
+			servicePartsEnabled: false,
+			serviceInternalParts: [],
+			servicePartSearchResults: [],
+			serviceExternalCost: 0,
+			serviceExternalDetail: "",
 		};
 		this._pricingSeq = 0;
 		this._pricingTimer = null;
+		this._servicePartTimer = null;
 		this._customerSeq = 0;
 		this._inventoryReady = false;
 		this._inventoryRequest = null;
@@ -263,6 +269,30 @@ class CimaSellerPortal {
 							<div class="form-group mt-3">
 								<label class="control-label">Canal de Venta / Comisión</label>
 								<select id="cima-sales-channel" class="form-control"></select>
+							</div>
+
+							<div id="cima-service-parts-box" class="form-group mt-2" style="padding:10px;border:1px dashed #94a3b8;border-radius:8px;background:#f8fafc;">
+								<label class="d-flex align-items-center mb-0" style="gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#0f172a;">
+									<input type="checkbox" id="cima-enable-service-parts" />
+									<span>🔧 Repuestos / Inversión Servicio Técnico</span>
+								</label>
+								<div class="small text-muted" style="margin-left:22px;">Descuenta repuesto de inventario o inversión externa del margen (nunca sale en la factura al cliente).</div>
+								<div id="cima-service-parts-fields" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0;">
+									<div class="mb-2">
+										<label class="control-label small mb-1" for="cima-tech-part-search">1. Repuesto de nuestro inventario (descuenta stock internamente)</label>
+										<input type="text" id="cima-tech-part-search" class="form-control input-sm" placeholder="Buscar pantalla, batería o repuesto en stock..." />
+										<div id="cima-tech-part-results" style="max-height:150px;overflow-y:auto;margin-top:4px;"></div>
+										<div id="cima-tech-part-selected" class="mt-2"></div>
+									</div>
+									<div class="mb-2" style="padding-top:8px;border-top:1px dashed #cbd5e1;">
+										<label class="control-label small mb-1" for="cima-tech-ext-cost">2. Repuesto comprado afuera / inversión externa ($ USD)</label>
+										<div class="d-flex" style="gap:6px;">
+											<input type="number" id="cima-tech-ext-cost" class="form-control input-sm" style="max-width:110px;" min="0" step="0.01" placeholder="0.00" value="" />
+											<input type="text" id="cima-tech-ext-detail" class="form-control input-sm" placeholder="Ej: Pantalla A15 - Proveedor X / Tapa trasera iPhone" />
+										</div>
+									</div>
+									<div id="cima-tech-margin-preview" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;padding:8px 10px;font-size:12px;"></div>
+								</div>
 							</div>
 
 							<div class="form-group mt-2">
@@ -471,6 +501,7 @@ class CimaSellerPortal {
 			root.find("#cima-discount-pct").val("0");
 			root.find("#cima-manual-discount-box").hide();
 			this.resetSharedSaleControls();
+			this.resetServicePartsControls();
 			this.state.lastInvoiceResult = null;
 			this.state.lastQuotationResult = null;
 			this.renderResultBanner();
@@ -567,6 +598,76 @@ class CimaSellerPortal {
 			const rules = this.state.bootstrap?.commission_rules || [];
 			const matched = rules.find((r) => r.label === selected || r.channel === selected);
 			this.state.salesChannel = matched ? matched.channel : selected;
+			if (this.isMarginCommissionRule(matched || { label: selected, channel: this.state.salesChannel })) {
+				this.state.servicePartsEnabled = true;
+				root.find("#cima-enable-service-parts").prop("checked", true);
+				root.find("#cima-service-parts-fields").show();
+			}
+			this.updateServiceMarginPreview();
+		});
+
+		root.on("change", "#cima-enable-service-parts", (e) => {
+			const enabled = $(e.target).is(":checked");
+			this.state.servicePartsEnabled = enabled;
+			root.find("#cima-service-parts-fields").toggle(enabled);
+			if (!enabled) {
+				this.state.serviceInternalParts = [];
+				this.state.servicePartSearchResults = [];
+				this.state.serviceExternalCost = 0;
+				this.state.serviceExternalDetail = "";
+				root.find("#cima-tech-part-search").val("");
+				root.find("#cima-tech-part-results").empty();
+				root.find("#cima-tech-ext-cost").val("");
+				root.find("#cima-tech-ext-detail").val("");
+				this.renderSelectedServiceParts();
+			} else {
+				this.searchServiceParts(root.find("#cima-tech-part-search").val() || "");
+				this.updateServiceMarginPreview();
+			}
+		});
+
+		root.on("input", "#cima-tech-part-search", (e) => {
+			const q = $(e.target).val() || "";
+			clearTimeout(this._servicePartTimer);
+			this._servicePartTimer = setTimeout(() => this.searchServiceParts(q), 220);
+		});
+
+		root.on("click", "[data-add-tech-part]", (e) => {
+			const code = $(e.currentTarget).attr("data-add-tech-part");
+			const part = (this.state.servicePartSearchResults || []).find((p) => p.item_code === code);
+			if (part) {
+				this.addServiceInternalPart(part);
+			}
+		});
+
+		root.on("click", "[data-remove-tech-part]", (e) => {
+			const code = $(e.currentTarget).attr("data-remove-tech-part");
+			this.state.serviceInternalParts = (this.state.serviceInternalParts || []).filter((p) => p.item_code !== code);
+			this.renderSelectedServiceParts();
+			this.updateServiceMarginPreview();
+		});
+
+		root.on("change input", "[data-tech-part-qty]", (e) => {
+			const code = $(e.currentTarget).attr("data-tech-part-qty");
+			let qty = parseFloat($(e.currentTarget).val());
+			if (isNaN(qty) || qty <= 0) qty = 1;
+			const row = (this.state.serviceInternalParts || []).find((p) => p.item_code === code);
+			if (row) {
+				if (row.stock_qty > 0 && qty > row.stock_qty) qty = row.stock_qty;
+				row.qty = qty;
+			}
+			this.updateServiceMarginPreview();
+		});
+
+		root.on("input change", "#cima-tech-ext-cost", (e) => {
+			let val = parseFloat($(e.target).val());
+			if (isNaN(val) || val < 0) val = 0;
+			this.state.serviceExternalCost = Number(val.toFixed(2));
+			this.updateServiceMarginPreview();
+		});
+
+		root.on("input change", "#cima-tech-ext-detail", (e) => {
+			this.state.serviceExternalDetail = ($(e.target).val() || "").trim();
 		});
 
 		root.on("change input", "#cima-due-date", (e) => {
@@ -846,6 +947,170 @@ class CimaSellerPortal {
 		this.wrapper.find("#cima-shared-seller-fields").hide();
 	}
 
+	resetServicePartsControls() {
+		this.state.servicePartsEnabled = false;
+		this.state.serviceInternalParts = [];
+		this.state.servicePartSearchResults = [];
+		this.state.serviceExternalCost = 0;
+		this.state.serviceExternalDetail = "";
+		this.wrapper.find("#cima-enable-service-parts").prop("checked", false);
+		this.wrapper.find("#cima-service-parts-fields").hide();
+		this.wrapper.find("#cima-tech-part-search").val("");
+		this.wrapper.find("#cima-tech-part-results").empty();
+		this.wrapper.find("#cima-tech-part-selected").empty();
+		this.wrapper.find("#cima-tech-ext-cost").val("");
+		this.wrapper.find("#cima-tech-ext-detail").val("");
+		this.wrapper.find("#cima-tech-margin-preview").empty();
+	}
+
+	getActiveCommissionRule() {
+		const rules = this.state.bootstrap?.commission_rules || [];
+		const selected = (this.state.commissionOption || this.state.salesChannel || "").trim();
+		return rules.find((r) => r.label === selected || r.channel === selected) || null;
+	}
+
+	isMarginCommissionRule(rule) {
+		if (!rule) return false;
+		const basis = String(rule.basis || "").trim().toLowerCase();
+		if (basis === "margin" || basis === "margen") return true;
+		if (basis === "sale" || basis === "venta") return false;
+		const hint = `${rule.label || ""} ${rule.channel || ""}`.toLowerCase();
+		return hint.includes("margen") || hint.includes("servicio t") || hint.includes("técnico") || hint.includes("tecnico");
+	}
+
+	searchServiceParts(query = "") {
+		frappe.call({
+			method: "cima_ve.api.delivery_notes.search_service_parts",
+			args: {
+				query: (query || "").trim(),
+				warehouse: this.state.warehouse || "",
+				limit: 20,
+			},
+			callback: (r) => {
+				this.state.servicePartSearchResults = r.message || [];
+				this.renderServicePartSearchResults();
+			},
+		});
+	}
+
+	renderServicePartSearchResults() {
+		const box = this.wrapper.find("#cima-tech-part-results");
+		const rows = this.state.servicePartSearchResults || [];
+		if (!rows.length) {
+			box.html(`<div class="small text-muted p-1">Sin repuestos con stock para esa búsqueda.</div>`);
+			return;
+		}
+		box.html(
+			rows
+				.map((p) => {
+					const codeEsc = frappe.utils.escape_html(p.item_code);
+					const nameEsc = frappe.utils.escape_html(p.item_name || p.item_code);
+					const stock = Number(p.stock_qty || 0);
+					const cost = Number(p.unit_cost || 0);
+					return `
+						<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid #e2e8f0;background:#fff;font-size:11.5px;">
+							<div style="min-width:0;">
+								<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${nameEsc}</div>
+								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Stock: ${stock} · Costo: $${cost.toFixed(2)}</div>
+							</div>
+							<button type="button" class="btn btn-xs btn-primary" data-add-tech-part="${codeEsc}">+ Usar</button>
+						</div>
+					`;
+				})
+				.join("")
+		);
+	}
+
+	addServiceInternalPart(part) {
+		const list = this.state.serviceInternalParts || [];
+		const existing = list.find((p) => p.item_code === part.item_code);
+		const maxStock = Number(part.stock_qty || 0);
+		if (existing) {
+			if (maxStock <= 0 || existing.qty + 1 <= maxStock) {
+				existing.qty += 1;
+			} else {
+				frappe.show_alert({ message: `Stock máximo disponible: ${maxStock}`, indicator: "orange" });
+			}
+		} else {
+			list.push({
+				item_code: part.item_code,
+				item_name: part.item_name || part.item_code,
+				qty: 1,
+				stock_qty: maxStock,
+				unit_cost: Number(part.unit_cost || 0),
+			});
+		}
+		this.state.serviceInternalParts = list;
+		this.renderSelectedServiceParts();
+		this.updateServiceMarginPreview();
+	}
+
+	renderSelectedServiceParts() {
+		const box = this.wrapper.find("#cima-tech-part-selected");
+		const list = this.state.serviceInternalParts || [];
+		if (!list.length) {
+			box.empty();
+			return;
+		}
+		box.html(
+			list
+				.map((p) => {
+					const codeEsc = frappe.utils.escape_html(p.item_code);
+					const nameEsc = frappe.utils.escape_html(p.item_name || p.item_code);
+					const lineCost = Number(p.qty || 0) * Number(p.unit_cost || 0);
+					return `
+						<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;margin-bottom:4px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;font-size:11.5px;">
+							<div style="min-width:0;">
+								<strong>${nameEsc}</strong>
+								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Costo est.: $${lineCost.toFixed(2)}</div>
+							</div>
+							<div style="display:flex;align-items:center;gap:4px;">
+								<input type="number" class="form-control input-sm" style="width:54px;padding:2px 4px;height:24px;" min="1" max="${Math.max(Number(p.stock_qty || 1), 1)}" step="1" data-tech-part-qty="${codeEsc}" value="${p.qty}" />
+								<button type="button" class="btn btn-xs btn-danger" data-remove-tech-part="${codeEsc}">×</button>
+							</div>
+						</div>
+					`;
+				})
+				.join("")
+		);
+	}
+
+	updateServiceMarginPreview(finalTotalOverride = null) {
+		const box = this.wrapper.find("#cima-tech-margin-preview");
+		if (!this.state.servicePartsEnabled) {
+			box.empty();
+			return;
+		}
+		let finalTotal = finalTotalOverride;
+		if (finalTotal === null || finalTotal === undefined) {
+			const base = this.state.cart.reduce((acc, r) => acc + r.qty * r.rate, 0);
+			finalTotal = this.computeGlobalDiscounts(base).finalTotal;
+		}
+		const internalCost = (this.state.serviceInternalParts || []).reduce(
+			(sum, p) => sum + Number(p.qty || 0) * Number(p.unit_cost || 0),
+			0
+		);
+		const externalCost = Math.max(Number(this.state.serviceExternalCost || 0), 0);
+		const totalPartsCost = Number((internalCost + externalCost).toFixed(2));
+		const margin = Number((finalTotal - totalPartsCost).toFixed(2));
+		const rule = this.getActiveCommissionRule();
+		const isMargin = this.isMarginCommissionRule(rule);
+		const pct = Number(rule?.percentage || 0);
+		const commEst = isMargin
+			? Number((Math.max(margin, 0) * (pct / 100)).toFixed(2))
+			: Number((finalTotal * (pct / 100)).toFixed(2));
+		const commLine = isMargin
+			? `<div style="color:#5b21b6;font-weight:700;">Comisión técnico (${pct}% sobre margen): $${commEst.toFixed(2)}</div>`
+			: `<div class="text-warning" style="font-weight:600;">Tip: selecciona "Servicio Técnico 50% (Margen)" arriba para calcular comisión sobre el margen neto.</div>`;
+		box.html(`
+			<div><strong>Cobrado al cliente:</strong> $${Number(finalTotal).toFixed(2)}</div>
+			<div><strong>Repuestos / inversión (interno):</strong> -$${totalPartsCost.toFixed(2)} <span class="text-muted">(Inv: $${internalCost.toFixed(2)} · Ext: $${externalCost.toFixed(2)})</span></div>
+			<div style="font-weight:700;color:${margin >= 0 ? "#0f766e" : "#dc2626"};">Margen neto: $${margin.toFixed(2)}</div>
+			${commLine}
+			<div class="text-muted mt-1" style="font-size:11px;">📄 En la factura del cliente solo saldrá el servicio completo ($${Number(finalTotal).toFixed(2)}).</div>
+		`);
+	}
+
 	refreshCoSellerOptions() {
 		const boot = this.state.bootstrap || {};
 		const raw = (Array.isArray(boot.co_seller_options) && boot.co_seller_options.length)
@@ -1048,6 +1313,23 @@ class CimaSellerPortal {
 				is_custom_price: false,
 				currency: item.currency || "USD",
 			});
+		}
+		const isTechServiceItem = String(item.item_group || "").toLowerCase().includes("servicio")
+			|| String(item.item_code || "").toUpperCase().startsWith("SERV-");
+		if (isTechServiceItem) {
+			const rules = this.state.bootstrap?.commission_rules || [];
+			const techRule = rules.find((r) => this.isMarginCommissionRule(r));
+			if (techRule && (this.state.salesChannel === "Detal" || !this.state.commissionOption)) {
+				this.state.commissionOption = techRule.label;
+				this.state.salesChannel = techRule.channel;
+				this.wrapper.find("#cima-sales-channel").val(techRule.label);
+			}
+			if (!this.state.servicePartsEnabled) {
+				this.state.servicePartsEnabled = true;
+				this.wrapper.find("#cima-enable-service-parts").prop("checked", true);
+				this.wrapper.find("#cima-service-parts-fields").show();
+				this.searchServiceParts(this.wrapper.find("#cima-tech-part-search").val() || "");
+			}
 		}
 		this.renderCart();
 		this.refreshCartPricing();
@@ -1283,6 +1565,7 @@ class CimaSellerPortal {
 			<div class="cima-summary-total"><span>TOTAL:</span><span>${d.finalTotal.toFixed(2)}</span></div>
 			${bsLine}
 		`);
+		this.updateServiceMarginPreview(d.finalTotal);
 	}
 
 	openCustomPriceDialog(code) {
@@ -1437,6 +1720,16 @@ class CimaSellerPortal {
 			}
 			this.state.coSellerUser = coSeller;
 		}
+		if (this.state.servicePartsEnabled) {
+			const extCost = Number(this.state.serviceExternalCost || 0);
+			const extDetail = (this.state.serviceExternalDetail || this.wrapper.find("#cima-tech-ext-detail").val() || "").trim();
+			if (extCost > 0 && !extDetail) {
+				frappe.msgprint("Indica una descripción breve del repuesto / proveedor externo (ej. Pantalla Samsung A15 - Proveedor X).");
+				this.wrapper.find("#cima-tech-ext-detail").focus();
+				return;
+			}
+			this.state.serviceExternalDetail = extDetail;
+		}
 		this.state.dueDate = dueDate;
 		const btn = this.wrapper.find("#cima-btn-emit");
 		btn.prop("disabled", true).text("Emitiendo Nota de Entrega...");
@@ -1455,6 +1748,17 @@ class CimaSellerPortal {
 			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
 			client_package: this.state.clientPackageDraft ? 1 : 0,
 		};
+		if (this.state.servicePartsEnabled) {
+			if ((this.state.serviceInternalParts || []).length) {
+				submitArgs.service_internal_parts = JSON.stringify(
+					this.state.serviceInternalParts.map((p) => ({ item_code: p.item_code, qty: Number(p.qty || 1) }))
+				);
+			}
+			if (Number(this.state.serviceExternalCost || 0) > 0) {
+				submitArgs.service_external_cost = Number(this.state.serviceExternalCost || 0);
+				submitArgs.service_external_detail = this.state.serviceExternalDetail || "";
+			}
+		}
 		if (this.canSelectSeller() && this.state.selectedSellerUser) {
 			submitArgs.seller_user = this.state.selectedSellerUser;
 			if (this.state.selectedSalesPerson) {
@@ -1487,6 +1791,7 @@ class CimaSellerPortal {
 					this.wrapper.find("#cima-discount-pct").val("0");
 					this.wrapper.find("#cima-manual-discount-box").hide();
 					this.resetSharedSaleControls();
+					this.resetServicePartsControls();
 					if (this.requiresSellerSelection()) {
 						this.state.selectedSellerUser = "";
 						this.state.selectedSalesPerson = "";
@@ -1857,6 +2162,19 @@ class CimaSellerPortal {
 			: "";
 		const commInfo = res.commission || {};
 		const commOptText = commInfo.option ? ` · <strong>Modalidad:</strong> ${frappe.utils.escape_html(commInfo.option)}` : "";
+		const svcParts = res.service_parts || {};
+		const svcPartsBits = [];
+		if (Number(svcParts.internal_parts_cost || 0) > 0 || svcParts.internal_parts_stock_entry) {
+			const seTag = svcParts.internal_parts_stock_entry ? ` (${frappe.utils.escape_html(svcParts.internal_parts_stock_entry)})` : "";
+			svcPartsBits.push(`Inventario: -$${Number(svcParts.internal_parts_cost || 0).toFixed(2)}${seTag}`);
+		}
+		if (Number(svcParts.external_part_cost || 0) > 0) {
+			const extDet = svcParts.external_part_detail ? ` · ${frappe.utils.escape_html(svcParts.external_part_detail)}` : "";
+			svcPartsBits.push(`Externo: -$${Number(svcParts.external_part_cost || 0).toFixed(2)}${extDet}`);
+		}
+		const svcPartsLine = (svcParts.has_parts || commInfo.commission_basis === "margin")
+			? `<div class="small mt-1" style="color:#0f766e;"><strong>🔧 Servicio Técnico (solo interno — oculto en factura al cliente):</strong> ${svcPartsBits.length ? `${svcPartsBits.join(" | ")} · ` : ""}<strong>Margen neto:</strong> $${Number(commInfo.margin_amount || 0).toFixed(2)} · <strong>Comisión técnico:</strong> $${Number(commInfo.commission_amount || 0).toFixed(2)}</div>`
+			: "";
 		const dueDateText = res.fecha_vencimiento ? ` · <strong>Vence:</strong> ${frappe.utils.escape_html(res.fecha_vencimiento)}` : "";
 		const bsRate = this.getBsRate();
 		const bannerBs = bsRate > 0 ? ` (${this.formatBs(Number(res.grand_total || 0) * bsRate)})` : "";
@@ -1867,6 +2185,7 @@ class CimaSellerPortal {
 					<strong>Vendedor:</strong> ${frappe.utils.escape_html(sellerLabel)}${commOptText}${dueDateText} ·
 					<strong>Estado:</strong> ${frappe.utils.escape_html(res.ve_ne_estado || "Pendiente")}${notesLink}${pdfLink}
 				</div>
+				${svcPartsLine}
 				${globalDiscLine}
 				${discountLine}
 			</div>

@@ -450,11 +450,34 @@ class CimaNotasEntrega {
 							const splitLine = (cUsd > 0 || cBs > 0)
 								? `<div style="font-size:11px;color:#0f766e;">$${cUsd.toFixed(2)} + ${this.formatBs(cBs)}</div>`
 								: "";
+							let svcPartsLine = "";
+							if (n.has_service_parts || n.commission_basis === "margin") {
+								const partsCost = Number(n.service_parts_total_cost || 0);
+								const marginVal = Number(n.margin_amount || 0);
+								const tipParts = [];
+								if (n.internal_parts_detail) {
+									tipParts.push(`Inventario${n.internal_parts_stock_entry ? ` (${n.internal_parts_stock_entry})` : ""}: ${n.internal_parts_detail}`);
+								}
+								if (Number(n.external_part_cost || 0) > 0) {
+									tipParts.push(`Externo ($${Number(n.external_part_cost).toFixed(2)}): ${n.external_part_detail || "Sin detalle"}`);
+								}
+								const tipEsc = frappe.utils.escape_html(tipParts.join(" | "));
+								const detailSub = tipParts.length
+									? `<div style="font-size:10px;color:#64748b;max-width:190px;white-space:normal;">${tipEsc}</div>`
+									: "";
+								svcPartsLine = `
+									<div style="font-size:10.5px;color:#0f766e;margin-top:2px;" title="${tipEsc}">
+										🔧 Repuesto: -$${partsCost.toFixed(2)} · <strong>Margen: $${marginVal.toFixed(2)}</strong>
+									</div>
+									${detailSub}
+								`;
+							}
 							commissionCellHtml = `
 								<div class="small">
 									<span class="label" style="background:#ede9fe;color:#5b21b6;border:1px solid #ddd6fe;font-size:10px;">${frappe.utils.escape_html(optLabel)}</span>
 									<div style="color:#5b21b6;font-weight:700;margin-top:2px;">$${Number(n.commission_amount || 0).toFixed(2)}</div>
 									${splitLine}
+									${svcPartsLine}
 								</div>
 							`;
 						}

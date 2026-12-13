@@ -27,6 +27,8 @@ from cima_ve.services.delivery_note_service import (
     is_non_commission_channel,
     parse_auto_discount_tiers,
     parse_commission_rules,
+    parse_service_parts_input,
+    resolve_commission_basis,
     resolve_commission_rule,
     summarize_client_delivery_notes,
     summarize_delivery_notes,
@@ -684,6 +686,211 @@ def _resolve_customer_email(customer: str, override_email: str = "") -> str:
 
 
 @whitelist()
+def search_service_parts(query: str = "", warehouse: str = "", limit: int = 25) -> list[dict]:
+    """Busca repuestos en inventario (pantallas, baterías, etc.) con stock disponible para descontarlos internamente en Servicio Técnico."""
+    import frappe
+
+    user = (getattr(frappe.session, "user", None) or "").strip()
+    if not user or user == "Guest":
+        frappe.throw("Debes iniciar sesión para consultar repuestos.", frappe.PermissionError)
+
+    q = (query or "").strip()
+    wh = (warehouse or "").strip()
+    lim = min(max(int(limit or 25), 1), 60)
+
+    conditions = ["i.disabled = 0", "i.is_stock_item = 1"]
+    params: dict = {"limit": lim}
+    wh_join = ""
+    if wh:
+        wh_join = "AND b.warehouse = %(warehouse)s"
+        params["warehouse"] = wh
+    if q:
+        conditions.append("(i.item_code LIKE %(q)s OR i.item_name LIKE %(q)s OR COALESCE(i.item_group, '') LIKE %(q)s)")
+        params["q"] = f"%{q}%"
+
+    where_sql = " AND ".join(conditions)
+    rows = frappe.db.sql(
+        f"""
+        SELECT
+            i.item_code,
+            i.item_name,
+            i.item_group,
+            COALESCE(SUM(b.actual_qty), 0) AS stock_qty,
+            COALESCE(
+                NULLIF(MAX(b.valuation_rate), 0),
+                NULLIF(i.valuation_rate, 0),
+                NULLIF(i.last_purchase_rate, 0),
+                0
+            ) AS unit_cost
+        FROM `tabItem` i
+        LEFT JOIN `tabBin` b ON b.item_code = i.item_code {wh_join}
+        WHERE {where_sql}
+        GROUP BY i.item_code, i.item_name, i.item_group, i.valuation_rate, i.last_purchase_rate
+        HAVING stock_qty > 0
+        ORDER BY
+            CASE
+                WHEN LOWER(COALESCE(i.item_group, '')) LIKE '%%pantalla%%' THEN 0
+                WHEN LOWER(COALESCE(i.item_group, '')) LIKE '%%bater%%' THEN 1
+                ELSE 2
+            END ASC,
+            i.item_name ASC
+        LIMIT %(limit)s
+        """,
+        params,
+        as_dict=True,
+    )
+    for r in rows or []:
+        r["stock_qty"] = round(float(r.get("stock_qty") or 0.0), 4)
+        r["unit_cost"] = round(float(r.get("unit_cost") or 0.0), 2)
+    return rows or []
+
+
+def _validate_service_internal_parts_stock(internal_parts: list[dict], warehouse: str) -> dict[str, dict]:
+    """Verifica que los repuestos internos existan, sean de inventario y tengan existencia en el almacén."""
+    import frappe
+
+    if not internal_parts:
+        return {}
+    if not warehouse:
+        frappe.throw("Debe seleccionarse un almacén para descontar repuestos internos de inventario.")
+
+    codes = [row["item_code"] for row in internal_parts]
+    items_meta = {
+        row["name"]: row
+        for row in frappe.get_all(
+            "Item",
+            filters={"name": ["in", codes]},
+            fields=["name", "item_name", "is_stock_item", "stock_uom", "valuation_rate", "last_purchase_rate"],
+            limit_page_length=200,
+        )
+    }
+    bins_meta = {
+        row["item_code"]: row
+        for row in frappe.get_all(
+            "Bin",
+            filters={"item_code": ["in", codes], "warehouse": warehouse},
+            fields=["item_code", "actual_qty", "valuation_rate"],
+            limit_page_length=200,
+        )
+    }
+
+    resolved: dict[str, dict] = {}
+    for row in internal_parts:
+        code = row["item_code"]
+        qty = float(row["qty"])
+        meta = items_meta.get(code)
+        if not meta:
+            frappe.throw(f"El repuesto interno '{code}' no existe en el inventario.")
+        if not int(meta.get("is_stock_item") or 0):
+            frappe.throw(f"El artículo '{meta.get('item_name') or code}' no es un artículo de inventario.")
+        bin_row = bins_meta.get(code) or {}
+        avail = float(bin_row.get("actual_qty") or 0.0)
+        if avail + 1e-6 < qty:
+            frappe.throw(
+                f"Stock insuficiente para el repuesto '{meta.get('item_name') or code}' ({code}): "
+                f"disponible {avail:g}, requerido {qty:g} en {warehouse}."
+            )
+        est_cost = (
+            float(bin_row.get("valuation_rate") or 0.0)
+            or float(meta.get("valuation_rate") or 0.0)
+            or float(meta.get("last_purchase_rate") or 0.0)
+        )
+        resolved[code] = {
+            "item_code": code,
+            "item_name": meta.get("item_name") or code,
+            "stock_uom": meta.get("stock_uom") or "Unidad",
+            "qty": qty,
+            "est_unit_cost": round(max(est_cost, 0.0), 4),
+        }
+    return resolved
+
+
+def _issue_service_internal_parts(
+    dn_doc,
+    internal_parts: list[dict],
+    resolved_meta: dict[str, dict],
+    warehouse: str,
+) -> tuple[str, float, str]:
+    """Crea y confirma una Salida de Inventario (Material Issue) para los repuestos usados en Servicio Técnico.
+    Devuelve (stock_entry_name, total_real_cost, detalle_legible).
+    """
+    import frappe
+
+    if not internal_parts:
+        return "", 0.0, ""
+
+    se_items = []
+    for row in internal_parts:
+        code = row["item_code"]
+        qty = float(row["qty"])
+        se_items.append(
+            {
+                "item_code": code,
+                "qty": qty,
+                "s_warehouse": warehouse,
+                "uom": (resolved_meta.get(code) or {}).get("stock_uom") or "Unidad",
+            }
+        )
+
+    se = frappe.get_doc(
+        {
+            "doctype": "Stock Entry",
+            "stock_entry_type": "Material Issue",
+            "company": dn_doc.company,
+            "posting_date": dn_doc.posting_date,
+            "from_warehouse": warehouse,
+            "remarks": (
+                f"Repuestos internos de Servicio Técnico para Nota de Entrega {dn_doc.name} "
+                f"({getattr(dn_doc, 'customer_name', '') or dn_doc.customer})"
+            ),
+            "items": se_items,
+        }
+    )
+    se.flags.ignore_permissions = True
+    se.insert(ignore_permissions=True)
+    se.submit()
+    se.reload()
+
+    total_cost = 0.0
+    detail_parts: list[str] = []
+    for se_row in se.items or []:
+        qty = float(getattr(se_row, "qty", 0.0) or 0.0)
+        basic_amount = float(getattr(se_row, "basic_amount", 0.0) or 0.0)
+        if basic_amount <= 0:
+            basic_rate = float(getattr(se_row, "basic_rate", 0.0) or 0.0)
+            if basic_rate <= 0:
+                basic_rate = float((resolved_meta.get(se_row.item_code) or {}).get("est_unit_cost") or 0.0)
+            basic_amount = qty * basic_rate
+        line_cost = round(max(basic_amount, 0.0), 2)
+        total_cost += line_cost
+        label = (resolved_meta.get(se_row.item_code) or {}).get("item_name") or se_row.item_code
+        qty_str = int(qty) if float(qty).is_integer() else qty
+        detail_parts.append(f"{label} [{se_row.item_code}] × {qty_str} (${line_cost:.2f})")
+
+    return se.name, round(total_cost, 2), "; ".join(detail_parts)
+
+
+def _cancel_linked_service_parts_stock_entry(dn_doc) -> str:
+    """Si la Nota de Entrega tiene una salida de repuestos de Servicio Técnico confirmada, la cancela para devolver el stock."""
+    import frappe
+
+    se_name = (
+        getattr(dn_doc, "ve_ne_repuestos_stock_entry", "")
+        if dn_doc.meta.has_field("ve_ne_repuestos_stock_entry")
+        else ""
+    )
+    se_name = str(se_name or "").strip()
+    if not se_name or not frappe.db.exists("Stock Entry", se_name):
+        return ""
+    se = frappe.get_doc("Stock Entry", se_name)
+    if int(getattr(se, "docstatus", 0) or 0) == 1:
+        se.flags.ignore_permissions = True
+        se.cancel()
+        return se.name
+    return ""
+
+
+@whitelist()
 def create_quick_delivery_note(
     customer: str,
     items: str | list[dict],
@@ -702,6 +909,9 @@ def create_quick_delivery_note(
     co_seller_user: str = "",
     primary_seller_pct: float | str = 50.0,
     client_package: int | bool = 0,
+    service_internal_parts: str | list[dict] | None = None,
+    service_external_cost: float | str = 0.0,
+    service_external_detail: str = "",
 ) -> dict:
     """Crea y confirma una Nota de Entrega (Delivery Note): descuenta inventario sin cobrar dinero aún."""
     import frappe
@@ -711,6 +921,15 @@ def create_quick_delivery_note(
         _resolve_company_and_currency,
         _resolve_effective_seller,
     )
+
+    try:
+        svc_parts = parse_service_parts_input(
+            internal_parts=service_internal_parts,
+            external_cost=service_external_cost,
+            external_detail=service_external_detail,
+        )
+    except ValueError as exc:
+        frappe.throw(str(exc))
 
     session_user = (getattr(frappe.session, "user", None) or "").strip()
     effective_seller_user, seller_name, resolved_sales_person = _resolve_effective_seller(
@@ -795,6 +1014,7 @@ def create_quick_delivery_note(
     effective_channel = (matched_rule.get("channel") if matched_rule else sales_channel) or "Detal"
     comm_label = (matched_rule.get("label") if matched_rule else selected_comm_input) or effective_channel
     comm_pct = float(matched_rule.get("percentage") or 0.0) if (comm_enabled and matched_rule) else 0.0
+    comm_basis = resolve_commission_basis(matched_rule, comm_label, effective_channel)
 
     if is_non_commission_channel(sales_channel=effective_channel, commission_option=selected_comm_input):
         comm_pct = 0.0
@@ -926,6 +1146,9 @@ def create_quick_delivery_note(
             f"-${disc_info['manual_discount_amount']:.2f}"
         ).strip(" |")
 
+    parts_warehouse = doc.set_warehouse or warehouse
+    resolved_internal_parts = _validate_service_internal_parts_stock(svc_parts["internal_parts"], parts_warehouse)
+
     doc.flags.ignore_permissions = True
     doc.insert(ignore_permissions=True)
     package_flag = (
@@ -967,7 +1190,17 @@ def create_quick_delivery_note(
     doc.submit()
     doc.reload()
 
-    total_cost = _compute_dn_items_total_cost(doc.items, default_warehouse=doc.set_warehouse or warehouse)
+    parts_se_name, internal_parts_cost, internal_parts_detail = _issue_service_internal_parts(
+        doc,
+        svc_parts["internal_parts"],
+        resolved_internal_parts,
+        parts_warehouse,
+    )
+    external_part_cost = float(svc_parts["external_cost"] or 0.0)
+    external_part_detail = svc_parts["external_detail"]
+
+    dn_items_cost = _compute_dn_items_total_cost(doc.items, default_warehouse=parts_warehouse)
+    total_cost = round(dn_items_cost + internal_parts_cost + external_part_cost, 2)
     net_sale = float(doc.net_total or doc.grand_total or 0.0)
     initial_total = round(float(doc.grand_total or 0.0), 2)
     if doc.meta.has_field("ve_ne_monto_total"):
@@ -976,17 +1209,40 @@ def create_quick_delivery_note(
         doc.db_set("ve_ne_monto_pagado", 0.0, update_modified=False)
     if doc.meta.has_field("ve_ne_saldo_pendiente"):
         doc.db_set("ve_ne_saldo_pendiente", initial_total, update_modified=False)
-    comm_calc = compute_margin_commission(net_sale, total_cost, comm_pct)
+    comm_calc = compute_margin_commission(net_sale, total_cost, comm_pct, basis=comm_basis)
     if doc.meta.has_field("ve_ne_comision_opcion"):
         doc.db_set("ve_ne_comision_opcion", comm_label, update_modified=False)
     if doc.meta.has_field("ve_ne_comision_pct"):
         doc.db_set("ve_ne_comision_pct", comm_calc["commission_pct"], update_modified=False)
+    if doc.meta.has_field("ve_ne_comision_base"):
+        doc.db_set("ve_ne_comision_base", comm_calc["commission_basis"], update_modified=False)
     if doc.meta.has_field("ve_ne_costo_total"):
         doc.db_set("ve_ne_costo_total", comm_calc["total_cost"], update_modified=False)
     if doc.meta.has_field("ve_ne_margen_ganancia"):
         doc.db_set("ve_ne_margen_ganancia", comm_calc["margin_amount"], update_modified=False)
     if doc.meta.has_field("ve_ne_comision_monto"):
         doc.db_set("ve_ne_comision_monto", comm_calc["commission_amount"], update_modified=False)
+    if doc.meta.has_field("ve_ne_repuesto_externo_monto"):
+        doc.db_set("ve_ne_repuesto_externo_monto", external_part_cost, update_modified=False)
+    if doc.meta.has_field("ve_ne_repuesto_externo_detalle"):
+        doc.db_set("ve_ne_repuesto_externo_detalle", external_part_detail, update_modified=False)
+    if doc.meta.has_field("ve_ne_repuestos_inventario_costo"):
+        doc.db_set("ve_ne_repuestos_inventario_costo", internal_parts_cost, update_modified=False)
+    if doc.meta.has_field("ve_ne_repuestos_inventario_detalle"):
+        doc.db_set("ve_ne_repuestos_inventario_detalle", internal_parts_detail, update_modified=False)
+    if doc.meta.has_field("ve_ne_repuestos_stock_entry"):
+        doc.db_set("ve_ne_repuestos_stock_entry", parts_se_name, update_modified=False)
+
+    if parts_se_name or external_part_cost > 0:
+        parts_comment_bits = []
+        if internal_parts_detail:
+            parts_comment_bits.append(f"Repuestos inventario ({parts_se_name}): {internal_parts_detail}")
+        if external_part_cost > 0:
+            parts_comment_bits.append(f"Repuesto externo: ${external_part_cost:.2f} ({external_part_detail})")
+        doc.add_comment(
+            "Comment",
+            f"Servicio Técnico — {' | '.join(parts_comment_bits)} · Margen neto: ${comm_calc['margin_amount']:.2f} · Comisión: ${comm_calc['commission_amount']:.2f}.",
+        )
 
     enqueue_delivery_note_created_notifications(doc.name)
 
@@ -1004,6 +1260,15 @@ def create_quick_delivery_note(
         "commission": {
             "option": comm_label,
             **comm_calc,
+        },
+        "service_parts": {
+            "has_parts": bool(parts_se_name or external_part_cost > 0),
+            "internal_parts_stock_entry": parts_se_name,
+            "internal_parts_cost": internal_parts_cost,
+            "internal_parts_detail": internal_parts_detail,
+            "external_part_cost": external_part_cost,
+            "external_part_detail": external_part_detail,
+            "total_parts_cost": round(internal_parts_cost + external_part_cost, 2),
         },
         "notifications": {"scheduled": True},
         "seller": {
@@ -1136,9 +1401,15 @@ def _get_delivery_notes(
     has_canal_venta = dn_meta.has_field("canal_venta")
     has_com_opcion = dn_meta.has_field("ve_ne_comision_opcion")
     has_com_pct = dn_meta.has_field("ve_ne_comision_pct")
+    has_com_base = dn_meta.has_field("ve_ne_comision_base")
     has_costo_total = dn_meta.has_field("ve_ne_costo_total")
     has_margen = dn_meta.has_field("ve_ne_margen_ganancia")
     has_com_monto = dn_meta.has_field("ve_ne_comision_monto")
+    has_rep_ext_monto = dn_meta.has_field("ve_ne_repuesto_externo_monto")
+    has_rep_ext_det = dn_meta.has_field("ve_ne_repuesto_externo_detalle")
+    has_rep_int_costo = dn_meta.has_field("ve_ne_repuestos_inventario_costo")
+    has_rep_int_det = dn_meta.has_field("ve_ne_repuestos_inventario_detalle")
+    has_rep_se = dn_meta.has_field("ve_ne_repuestos_stock_entry")
     has_tasa_cambio = dn_meta.has_field("ve_ne_tasa_cambio")
     has_monto_bs = dn_meta.has_field("ve_ne_monto_bs")
     has_monto_pagado_bs = dn_meta.has_field("ve_ne_monto_pagado_bs")
@@ -1239,9 +1510,15 @@ def _get_delivery_notes(
         "dn.canal_venta AS canal_venta" if has_canal_venta else "'' AS canal_venta",
         "dn.ve_ne_comision_opcion AS ve_ne_comision_opcion" if has_com_opcion else "'' AS ve_ne_comision_opcion",
         "dn.ve_ne_comision_pct AS ve_ne_comision_pct" if has_com_pct else "0 AS ve_ne_comision_pct",
+        "dn.ve_ne_comision_base AS ve_ne_comision_base" if has_com_base else "'' AS ve_ne_comision_base",
         "dn.ve_ne_costo_total AS ve_ne_costo_total" if has_costo_total else "0 AS ve_ne_costo_total",
         "dn.ve_ne_margen_ganancia AS ve_ne_margen_ganancia" if has_margen else "0 AS ve_ne_margen_ganancia",
         "dn.ve_ne_comision_monto AS ve_ne_comision_monto" if has_com_monto else "0 AS ve_ne_comision_monto",
+        "dn.ve_ne_repuesto_externo_monto AS ve_ne_repuesto_externo_monto" if has_rep_ext_monto else "0 AS ve_ne_repuesto_externo_monto",
+        "dn.ve_ne_repuesto_externo_detalle AS ve_ne_repuesto_externo_detalle" if has_rep_ext_det else "'' AS ve_ne_repuesto_externo_detalle",
+        "dn.ve_ne_repuestos_inventario_costo AS ve_ne_repuestos_inventario_costo" if has_rep_int_costo else "0 AS ve_ne_repuestos_inventario_costo",
+        "dn.ve_ne_repuestos_inventario_detalle AS ve_ne_repuestos_inventario_detalle" if has_rep_int_det else "'' AS ve_ne_repuestos_inventario_detalle",
+        "dn.ve_ne_repuestos_stock_entry AS ve_ne_repuestos_stock_entry" if has_rep_se else "'' AS ve_ne_repuestos_stock_entry",
         "dn.ve_ne_tasa_cambio AS ve_ne_tasa_cambio" if has_tasa_cambio else "0 AS ve_ne_tasa_cambio",
         "dn.ve_ne_monto_bs AS ve_ne_monto_bs" if has_monto_bs else "0 AS ve_ne_monto_bs",
         "dn.ve_ne_monto_pagado_bs AS ve_ne_monto_pagado_bs" if has_monto_pagado_bs else "0 AS ve_ne_monto_pagado_bs",
@@ -1323,16 +1600,34 @@ def _get_delivery_notes(
                         bin_costs=bin_costs,
                         item_costs=item_costs,
                     )
-                    calc = compute_margin_commission(net_sale, calc_cost, float(rule.get("percentage") or 0.0))
+                    calc_cost = round(
+                        calc_cost
+                        + float(r.get("ve_ne_repuesto_externo_monto") or 0.0)
+                        + float(r.get("ve_ne_repuestos_inventario_costo") or 0.0),
+                        2,
+                    )
+                    rule_basis = resolve_commission_basis(rule, r.get("ve_ne_comision_opcion"), r.get("canal_venta"))
+                    calc = compute_margin_commission(
+                        net_sale,
+                        calc_cost,
+                        float(rule.get("percentage") or 0.0),
+                        basis=rule_basis,
+                    )
                     r["ve_ne_comision_opcion"] = rule.get("label") or ""
                     r["ve_ne_comision_pct"] = calc["commission_pct"]
+                    r["ve_ne_comision_base"] = calc["commission_basis"]
                     r["ve_ne_costo_total"] = calc["total_cost"]
                     r["ve_ne_margen_ganancia"] = calc["margin_amount"]
                     r["ve_ne_comision_monto"] = calc["commission_amount"]
                     r["_commission_computed_fallback"] = True
             else:
                 stored_cost = float(r.get("ve_ne_costo_total") or 0.0)
-                calc = compute_margin_commission(net_sale, stored_cost, stored_pct)
+                stored_basis = resolve_commission_basis(
+                    r.get("ve_ne_comision_base"),
+                    r.get("ve_ne_comision_opcion"),
+                    r.get("canal_venta"),
+                )
+                calc = compute_margin_commission(net_sale, stored_cost, stored_pct, basis=stored_basis)
                 stored_comm = round(float(r.get("ve_ne_comision_monto") or 0.0), 2)
                 if abs(stored_comm - calc["commission_amount"]) > 0.01:
                     r["ve_ne_comision_monto"] = calc["commission_amount"]
@@ -2152,16 +2447,19 @@ def cancel_delivery_note(delivery_note: str, reason: str = "") -> dict:
 
     dn.flags.ignore_permissions = True
     dn.cancel()
+    cancelled_parts_se = _cancel_linked_service_parts_stock_entry(dn)
     dn.db_set("ve_ne_estado", "Cancelada")
     dn.db_set("ve_ne_fecha_resolucion", resolved_at)
     dn.db_set("ve_ne_usuario_resolucion", resolved_by)
     dn.db_set("ve_ne_motivo_cancelacion", clean_reason)
-    dn.add_comment("Comment", f"Nota de Entrega CANCELADA por {resolved_by} el {resolved_at}. Motivo: {clean_reason}. Inventario restaurado.")
+    parts_txt = f" Salida de repuestos {cancelled_parts_se} cancelada y devuelta a inventario." if cancelled_parts_se else ""
+    dn.add_comment("Comment", f"Nota de Entrega CANCELADA por {resolved_by} el {resolved_at}. Motivo: {clean_reason}. Inventario restaurado.{parts_txt}")
 
     return {
         "ok": True,
         "delivery_note": dn.name,
         "ve_ne_estado": "Cancelada",
+        "cancelled_parts_stock_entry": cancelled_parts_se,
         "fecha_resolucion": resolved_at,
         "usuario_resolucion": resolved_by,
     }
@@ -2239,6 +2537,7 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
     dn = frappe.get_doc("Delivery Note", delivery_note)
     dn.flags.ignore_permissions = True
     dn.cancel()
+    cancelled_parts_se = _cancel_linked_service_parts_stock_entry(dn)
     dn.db_set("ve_ne_estado", "Cancelada")
     dn.db_set("ve_ne_fecha_resolucion", resolved_at)
     dn.db_set("ve_ne_usuario_resolucion", resolved_by)
@@ -2255,6 +2554,8 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
         extra_parts.append(f"Factura revertida: {reverted_invoice}")
     if reverted_payment_entries:
         extra_parts.append(f"Pagos revertidos: {', '.join(reverted_payment_entries)}")
+    if cancelled_parts_se:
+        extra_parts.append(f"Salida de repuestos cancelada: {cancelled_parts_se}")
     extra_txt = f" ({'; '.join(extra_parts)})" if extra_parts else ""
 
     dn.add_comment(
@@ -2268,6 +2569,7 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
         "ve_ne_estado": "Cancelada",
         "reverted_invoice": reverted_invoice,
         "reverted_payment_entries": reverted_payment_entries,
+        "cancelled_parts_stock_entry": cancelled_parts_se,
         "fecha_resolucion": resolved_at,
         "usuario_resolucion": resolved_by,
     }
