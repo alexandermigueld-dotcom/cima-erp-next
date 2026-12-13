@@ -984,6 +984,7 @@ class CimaSellerPortal {
 			args: {
 				query: (query || "").trim(),
 				warehouse: this.state.warehouse || "",
+				price_list: this.state.priceList || "",
 				limit: 20,
 			},
 			callback: (r) => {
@@ -1006,12 +1007,13 @@ class CimaSellerPortal {
 					const codeEsc = frappe.utils.escape_html(p.item_code);
 					const nameEsc = frappe.utils.escape_html(p.item_name || p.item_code);
 					const stock = Number(p.stock_qty || 0);
-					const cost = Number(p.unit_cost || 0);
+					const price = Number(p.unit_price || 0);
+					const plTag = p.price_list_used ? ` (${frappe.utils.escape_html(p.price_list_used)})` : "";
 					return `
 						<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;border-bottom:1px solid #e2e8f0;background:#fff;font-size:11.5px;">
 							<div style="min-width:0;">
 								<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${nameEsc}</div>
-								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Stock: ${stock} · Costo: $${cost.toFixed(2)}</div>
+								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Stock: ${stock} · Precio: $${price.toFixed(2)}${plTag}</div>
 							</div>
 							<button type="button" class="btn btn-xs btn-primary" data-add-tech-part="${codeEsc}">+ Usar</button>
 						</div>
@@ -1037,7 +1039,7 @@ class CimaSellerPortal {
 				item_name: part.item_name || part.item_code,
 				qty: 1,
 				stock_qty: maxStock,
-				unit_cost: Number(part.unit_cost || 0),
+				unit_price: Number(part.unit_price || 0),
 			});
 		}
 		this.state.serviceInternalParts = list;
@@ -1057,12 +1059,12 @@ class CimaSellerPortal {
 				.map((p) => {
 					const codeEsc = frappe.utils.escape_html(p.item_code);
 					const nameEsc = frappe.utils.escape_html(p.item_name || p.item_code);
-					const lineCost = Number(p.qty || 0) * Number(p.unit_cost || 0);
+					const linePrice = Number(p.qty || 0) * Number(p.unit_price || 0);
 					return `
 						<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;margin-bottom:4px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;font-size:11.5px;">
 							<div style="min-width:0;">
 								<strong>${nameEsc}</strong>
-								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Costo est.: $${lineCost.toFixed(2)}</div>
+								<div class="text-muted" style="font-size:10.5px;">${codeEsc} · Precio repuesto: $${linePrice.toFixed(2)}</div>
 							</div>
 							<div style="display:flex;align-items:center;gap:4px;">
 								<input type="number" class="form-control input-sm" style="width:54px;padding:2px 4px;height:24px;" min="1" max="${Math.max(Number(p.stock_qty || 1), 1)}" step="1" data-tech-part-qty="${codeEsc}" value="${p.qty}" />
@@ -1086,12 +1088,12 @@ class CimaSellerPortal {
 			const base = this.state.cart.reduce((acc, r) => acc + r.qty * r.rate, 0);
 			finalTotal = this.computeGlobalDiscounts(base).finalTotal;
 		}
-		const internalCost = (this.state.serviceInternalParts || []).reduce(
-			(sum, p) => sum + Number(p.qty || 0) * Number(p.unit_cost || 0),
+		const internalAmount = (this.state.serviceInternalParts || []).reduce(
+			(sum, p) => sum + Number(p.qty || 0) * Number(p.unit_price || 0),
 			0
 		);
 		const externalCost = Math.max(Number(this.state.serviceExternalCost || 0), 0);
-		const totalPartsCost = Number((internalCost + externalCost).toFixed(2));
+		const totalPartsCost = Number((internalAmount + externalCost).toFixed(2));
 		const margin = Number((finalTotal - totalPartsCost).toFixed(2));
 		const rule = this.getActiveCommissionRule();
 		const isMargin = this.isMarginCommissionRule(rule);
@@ -1104,7 +1106,7 @@ class CimaSellerPortal {
 			: `<div class="text-warning" style="font-weight:600;">Tip: selecciona "Servicio Técnico 50% (Margen)" arriba para calcular comisión sobre el margen neto.</div>`;
 		box.html(`
 			<div><strong>Cobrado al cliente:</strong> $${Number(finalTotal).toFixed(2)}</div>
-			<div><strong>Repuestos / inversión (interno):</strong> -$${totalPartsCost.toFixed(2)} <span class="text-muted">(Inv: $${internalCost.toFixed(2)} · Ext: $${externalCost.toFixed(2)})</span></div>
+			<div><strong>Repuestos / inversión:</strong> -$${totalPartsCost.toFixed(2)} <span class="text-muted">(Tienda: $${internalAmount.toFixed(2)} · Externo: $${externalCost.toFixed(2)})</span></div>
 			<div style="font-weight:700;color:${margin >= 0 ? "#0f766e" : "#dc2626"};">Margen neto: $${margin.toFixed(2)}</div>
 			${commLine}
 			<div class="text-muted mt-1" style="font-size:11px;">📄 En la factura del cliente solo saldrá el servicio completo ($${Number(finalTotal).toFixed(2)}).</div>

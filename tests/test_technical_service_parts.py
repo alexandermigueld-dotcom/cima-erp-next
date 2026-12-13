@@ -194,6 +194,25 @@ class TechnicalServicePartsAndMarginTests(unittest.TestCase):
         ):
             self.assertIn(expected, names)
 
+    def test_technician_parts_endpoint_and_ui_never_expose_internal_purchase_cost(self):
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        dn_src = (repo_root / "cima_ve" / "api" / "delivery_notes.py").read_text(encoding="utf-8")
+        # Extract search_service_parts function body
+        start = dn_src.index("def search_service_parts(")
+        end = dn_src.index("def _validate_service_internal_parts_stock(")
+        search_fn = dn_src[start:end]
+        self.assertNotIn("valuation_rate", search_fn)
+        self.assertNotIn("last_purchase_rate", search_fn)
+        self.assertNotIn("unit_cost", search_fn)
+        self.assertIn("unit_price", search_fn)
+        self.assertIn("_resolve_service_parts_selling_prices", search_fn)
+
+        vr_js = (repo_root / "cima_ve" / "cima_ve" / "page" / "venta_rapida" / "venta_rapida.js").read_text(encoding="utf-8")
+        self.assertNotIn("unit_cost", vr_js)
+        self.assertNotIn("Costo est.:", vr_js)
+        self.assertIn("unit_price", vr_js)
+        self.assertIn("Precio: $", vr_js)
+
 
 if __name__ == "__main__":
     unittest.main()

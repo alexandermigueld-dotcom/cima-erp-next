@@ -685,9 +685,76 @@ def _resolve_customer_email(customer: str, override_email: str = "") -> str:
     return candidate
 
 
+def _resolve_service_parts_selling_prices(
+    item_codes: list[str],
+    preferred_price_list: str = "",
+) -> dict[str, tuple[float, str]]:
+    """Resuelve el precio de venta (NUNCA el costo de importación) de repuestos en inventario.
+    Prioridad: lista activa (si no es promo inflada) -> Detal USD -> Mayor -> cualquier lista de venta -> standard_rate.
+    Devuelve {item_code: (precio_venta_usd, nombre_lista)}.
+    """
+    import frappe
+
+    clean_codes = sorted({str(c or "").strip() for c in (item_codes or []) if str(c or "").strip()})
+    if not clean_codes:
+        return {}
+
+    pref = (preferred_price_list or "").strip()
+    if "promo" in pref.lower():
+        pref = ""
+
+    price_rows = frappe.get_all(
+        "Item Price",
+        filters={"item_code": ["in", clean_codes], "selling": 1},
+        fields=["item_code", "price_list", "price_list_rate"],
+        limit_page_length=2000,
+    ) or []
+
+    by_item: dict[str, dict[str, float]] = {}
+    for row in price_rows:
+        rate = float(row.get("price_list_rate") or 0.0)
+        pl = str(row.get("price_list") or "").strip()
+        if rate > 0 and pl and "promo" not in pl.lower():
+            by_item.setdefault(row["item_code"], {})[pl] = round(rate, 2)
+
+    std_rows = frappe.get_all(
+        "Item",
+        filters={"name": ["in", clean_codes]},
+        fields=["name", "standard_rate"],
+        limit_page_length=500,
+    ) or []
+    std_by_item = {r["name"]: round(float(r.get("standard_rate") or 0.0), 2) for r in std_rows}
+
+    preferred_order = [pl for pl in (pref, "Detal USD", "Mayor", "Standard Selling") if pl]
+    result: dict[str, tuple[float, str]] = {}
+    for code in clean_codes:
+        pl_map = by_item.get(code) or {}
+        chosen_price = 0.0
+        chosen_pl = ""
+        for pl in preferred_order:
+            if pl in pl_map and pl_map[pl] > 0:
+                chosen_price = pl_map[pl]
+                chosen_pl = pl
+                break
+        if chosen_price <= 0 and pl_map:
+            first_pl = sorted(pl_map.keys())[0]
+            chosen_price = pl_map[first_pl]
+            chosen_pl = first_pl
+        if chosen_price <= 0:
+            chosen_price = max(std_by_item.get(code, 0.0), 0.0)
+            chosen_pl = "Precio Estándar" if chosen_price > 0 else ""
+        result[code] = (round(chosen_price, 2), chosen_pl)
+    return result
+
+
 @whitelist()
-def search_service_parts(query: str = "", warehouse: str = "", limit: int = 25) -> list[dict]:
-    """Busca repuestos en inventario (pantallas, baterías, etc.) con stock disponible para descontarlos internamente en Servicio Técnico."""
+def search_service_parts(
+    query: str = "",
+    warehouse: str = "",
+    price_list: str = "",
+    limit: int = 25,
+) -> list[dict]:
+    """Busca repuestos en inventario con stock disponible mostrando SOLO su precio de venta (nunca el costo interno de CIMA)."""
     import frappe
 
     user = (getattr(frappe.session, "user", None) or "").strip()
@@ -715,17 +782,11 @@ def search_service_parts(query: str = "", warehouse: str = "", limit: int = 25) 
             i.item_code,
             i.item_name,
             i.item_group,
-            COALESCE(SUM(b.actual_qty), 0) AS stock_qty,
-            COALESCE(
-                NULLIF(MAX(b.valuation_rate), 0),
-                NULLIF(i.valuation_rate, 0),
-                NULLIF(i.last_purchase_rate, 0),
-                0
-            ) AS unit_cost
+            COALESCE(SUM(b.actual_qty), 0) AS stock_qty
         FROM `tabItem` i
         LEFT JOIN `tabBin` b ON b.item_code = i.item_code {wh_join}
         WHERE {where_sql}
-        GROUP BY i.item_code, i.item_name, i.item_group, i.valuation_rate, i.last_purchase_rate
+        GROUP BY i.item_code, i.item_name, i.item_group
         HAVING stock_qty > 0
         ORDER BY
             CASE
@@ -739,14 +800,24 @@ def search_service_parts(query: str = "", warehouse: str = "", limit: int = 25) 
         params,
         as_dict=True,
     )
+    selling_map = _resolve_service_parts_selling_prices(
+        [r["item_code"] for r in (rows or [])],
+        preferred_price_list=price_list,
+    )
     for r in rows or []:
+        sell_price, pl_used = selling_map.get(r["item_code"], (0.0, ""))
         r["stock_qty"] = round(float(r.get("stock_qty") or 0.0), 4)
-        r["unit_cost"] = round(float(r.get("unit_cost") or 0.0), 2)
+        r["unit_price"] = round(float(sell_price or 0.0), 2)
+        r["price_list_used"] = pl_used
     return rows or []
 
 
-def _validate_service_internal_parts_stock(internal_parts: list[dict], warehouse: str) -> dict[str, dict]:
-    """Verifica que los repuestos internos existan, sean de inventario y tengan existencia en el almacén."""
+def _validate_service_internal_parts_stock(
+    internal_parts: list[dict],
+    warehouse: str,
+    price_list: str = "",
+) -> dict[str, dict]:
+    """Verifica que los repuestos internos existan, sean de inventario, tengan stock y resuelve su precio de venta."""
     import frappe
 
     if not internal_parts:
@@ -760,7 +831,7 @@ def _validate_service_internal_parts_stock(internal_parts: list[dict], warehouse
         for row in frappe.get_all(
             "Item",
             filters={"name": ["in", codes]},
-            fields=["name", "item_name", "is_stock_item", "stock_uom", "valuation_rate", "last_purchase_rate"],
+            fields=["name", "item_name", "is_stock_item", "stock_uom", "standard_rate"],
             limit_page_length=200,
         )
     }
@@ -769,10 +840,11 @@ def _validate_service_internal_parts_stock(internal_parts: list[dict], warehouse
         for row in frappe.get_all(
             "Bin",
             filters={"item_code": ["in", codes], "warehouse": warehouse},
-            fields=["item_code", "actual_qty", "valuation_rate"],
+            fields=["item_code", "actual_qty"],
             limit_page_length=200,
         )
     }
+    selling_map = _resolve_service_parts_selling_prices(codes, preferred_price_list=price_list)
 
     resolved: dict[str, dict] = {}
     for row in internal_parts:
@@ -790,17 +862,14 @@ def _validate_service_internal_parts_stock(internal_parts: list[dict], warehouse
                 f"Stock insuficiente para el repuesto '{meta.get('item_name') or code}' ({code}): "
                 f"disponible {avail:g}, requerido {qty:g} en {warehouse}."
             )
-        est_cost = (
-            float(bin_row.get("valuation_rate") or 0.0)
-            or float(meta.get("valuation_rate") or 0.0)
-            or float(meta.get("last_purchase_rate") or 0.0)
-        )
+        sell_price, pl_used = selling_map.get(code, (0.0, ""))
         resolved[code] = {
             "item_code": code,
             "item_name": meta.get("item_name") or code,
             "stock_uom": meta.get("stock_uom") or "Unidad",
             "qty": qty,
-            "est_unit_cost": round(max(est_cost, 0.0), 4),
+            "unit_selling_price": round(max(float(sell_price or 0.0), 0.0), 2),
+            "price_list_used": pl_used,
         }
     return resolved
 
@@ -812,7 +881,8 @@ def _issue_service_internal_parts(
     warehouse: str,
 ) -> tuple[str, float, str]:
     """Crea y confirma una Salida de Inventario (Material Issue) para los repuestos usados en Servicio Técnico.
-    Devuelve (stock_entry_name, total_real_cost, detalle_legible).
+    Descuenta del margen del técnico el PRECIO DE VENTA del repuesto (como si lo comprara aparte, nunca el costo interno de CIMA).
+    Devuelve (stock_entry_name, total_selling_price_deducted, detalle_legible).
     """
     import frappe
 
@@ -851,23 +921,19 @@ def _issue_service_internal_parts(
     se.submit()
     se.reload()
 
-    total_cost = 0.0
+    total_deducted = 0.0
     detail_parts: list[str] = []
     for se_row in se.items or []:
         qty = float(getattr(se_row, "qty", 0.0) or 0.0)
-        basic_amount = float(getattr(se_row, "basic_amount", 0.0) or 0.0)
-        if basic_amount <= 0:
-            basic_rate = float(getattr(se_row, "basic_rate", 0.0) or 0.0)
-            if basic_rate <= 0:
-                basic_rate = float((resolved_meta.get(se_row.item_code) or {}).get("est_unit_cost") or 0.0)
-            basic_amount = qty * basic_rate
-        line_cost = round(max(basic_amount, 0.0), 2)
-        total_cost += line_cost
-        label = (resolved_meta.get(se_row.item_code) or {}).get("item_name") or se_row.item_code
+        meta = resolved_meta.get(se_row.item_code) or {}
+        unit_sell = float(meta.get("unit_selling_price") or 0.0)
+        line_amount = round(max(qty * unit_sell, 0.0), 2)
+        total_deducted += line_amount
+        label = meta.get("item_name") or se_row.item_code
         qty_str = int(qty) if float(qty).is_integer() else qty
-        detail_parts.append(f"{label} [{se_row.item_code}] × {qty_str} (${line_cost:.2f})")
+        detail_parts.append(f"{label} [{se_row.item_code}] × {qty_str} (${line_amount:.2f})")
 
-    return se.name, round(total_cost, 2), "; ".join(detail_parts)
+    return se.name, round(total_deducted, 2), "; ".join(detail_parts)
 
 
 def _cancel_linked_service_parts_stock_entry(dn_doc) -> str:
@@ -1147,7 +1213,11 @@ def create_quick_delivery_note(
         ).strip(" |")
 
     parts_warehouse = doc.set_warehouse or warehouse
-    resolved_internal_parts = _validate_service_internal_parts_stock(svc_parts["internal_parts"], parts_warehouse)
+    resolved_internal_parts = _validate_service_internal_parts_stock(
+        svc_parts["internal_parts"],
+        parts_warehouse,
+        price_list=price_list,
+    )
 
     doc.flags.ignore_permissions = True
     doc.insert(ignore_permissions=True)
