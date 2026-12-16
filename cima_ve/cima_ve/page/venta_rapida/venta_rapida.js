@@ -60,11 +60,15 @@ class CimaSellerPortal {
 			servicePartSearchResults: [],
 			serviceExternalCost: 0,
 			serviceExternalDetail: "",
+			isPreventaVip: false,
+			vipEligibility: null,
+			vipExceptionNote: "",
 		};
 		this._pricingSeq = 0;
 		this._pricingTimer = null;
 		this._servicePartTimer = null;
 		this._customerSeq = 0;
+		this._vipEligSeq = 0;
 		this._inventoryReady = false;
 		this._inventoryRequest = null;
 		this._inventoryCache = null;
@@ -320,6 +324,19 @@ class CimaSellerPortal {
 								</div>
 							</div>
 
+							<div id="cima-preventa-vip-box" class="form-group mt-2" style="padding:10px;border:1.5px solid #f59e0b;border-radius:8px;background:#fffbeb;">
+								<label class="d-flex align-items-center mb-0" style="gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#92400e;">
+									<input type="checkbox" id="cima-enable-preventa-vip" />
+									<span>🌟 Reserva Preventa VIP (40% / 60% · Solo Divisas USD)</span>
+								</label>
+								<div class="small" style="margin-left:22px;color:#78350f;">Reserva stock en tránsito sin descontar inventario, incluye datos Zelle/Binance y omite Bs.</div>
+								<div id="cima-vip-eligibility-box" style="display:none;margin-top:8px;"></div>
+								<div id="cima-vip-exception-box" style="display:none;margin-top:8px;">
+									<label class="control-label small mb-1" for="cima-vip-exception-note" style="color:#9a3412;">Compromiso / nota de excepción (opcional — el filtro es sugerido)</label>
+									<input type="text" id="cima-vip-exception-note" class="form-control input-sm" placeholder="Ej: Cliente se compromete a ponerse al día antes del viernes" />
+								</div>
+							</div>
+
 							<div class="cima-summary-box" id="cima-tax-summary">
 								<div class="cima-summary-line"><span>Subtotal:</span><strong>0.00</strong></div>
 								<div class="cima-summary-total"><span>TOTAL:</span><span>0.00</span></div>
@@ -372,8 +389,11 @@ class CimaSellerPortal {
 				<div id="cima-view-quotations" style="display: none;">
 					<div class="cima-card">
 						<div class="cima-card-title">
-							<span>📋 Cotizaciones (No descuentan inventario)</span>
+							<span>📋 Cotizaciones y Reservas Preventa VIP (No descuentan inventario)</span>
 							<div class="d-flex" style="gap: 6px;">
+								<button type="button" class="btn btn-sm btn-warning" data-action="open-preventa-quotas" style="font-weight:700;">
+									📊 Cupos VIP
+								</button>
 								<button type="button" class="btn btn-sm btn-default" data-action="reload-quotations">
 									Actualizar
 								</button>
@@ -464,6 +484,10 @@ class CimaSellerPortal {
 			this.loadQuotations();
 		});
 
+		root.on("click", "[data-action='open-preventa-quotas']", () => {
+			this.openPreventaQuotasDialog();
+		});
+
 		root.on("click", "[data-action='open-delivery-notes']", () => {
 			frappe.set_route("notas-entrega");
 		});
@@ -502,6 +526,7 @@ class CimaSellerPortal {
 			root.find("#cima-manual-discount-box").hide();
 			this.resetSharedSaleControls();
 			this.resetServicePartsControls();
+			this.resetPreventaVipControls();
 			this.state.lastInvoiceResult = null;
 			this.state.lastQuotationResult = null;
 			this.renderResultBanner();
@@ -532,14 +557,31 @@ class CimaSellerPortal {
 			this.wrapper.find("#cima-customer-email").val(optEmail);
 			this.renderCart();
 			this.refreshCartPricing();
+			if (this.state.isPreventaVip) {
+				this.checkVipEligibility();
+			}
 		});
 
 		root.on("change", "#cima-price-list, #cima-inv-price-list", (e) => {
 			this.state.priceList = $(e.target).val();
 			root.find("#cima-price-list").val(this.state.priceList);
 			root.find("#cima-inv-price-list").val(this.state.priceList);
+			const isVipList = this.isPreventaPriceListName(this.state.priceList);
+			if (isVipList && !this.state.isPreventaVip) {
+				this.setPreventaVipMode(true, { fromPriceList: true });
+			} else if (!isVipList && this.state.isPreventaVip) {
+				this.setPreventaVipMode(false, { fromPriceList: true });
+			}
 			this.loadInventory();
 			this.refreshCartPricing();
+		});
+
+		root.on("change", "#cima-enable-preventa-vip", (e) => {
+			this.setPreventaVipMode($(e.target).is(":checked"), { fromPriceList: false });
+		});
+
+		root.on("input change", "#cima-vip-exception-note", (e) => {
+			this.state.vipExceptionNote = ($(e.target).val() || "").trim();
 		});
 
 		root.on("change", "#cima-warehouse, #cima-inv-warehouse", (e) => {
@@ -788,6 +830,11 @@ class CimaSellerPortal {
 			if (qName) this.openQuotationViewer(qName);
 		});
 
+		root.on("click", "[data-qtn-deposit]", (e) => {
+			const qName = $(e.currentTarget).attr("data-qtn-deposit");
+			if (qName) this.openRecordPreventaDepositDialog(qName);
+		});
+
 		root.on("click", "[data-qtn-convert]", (e) => {
 			const qName = $(e.currentTarget).attr("data-qtn-convert");
 			if (qName) this.openConvertQuotationDialog(qName);
@@ -961,6 +1008,121 @@ class CimaSellerPortal {
 		this.wrapper.find("#cima-tech-ext-cost").val("");
 		this.wrapper.find("#cima-tech-ext-detail").val("");
 		this.wrapper.find("#cima-tech-margin-preview").empty();
+	}
+
+	isPreventaPriceListName(name) {
+		return String(name || "").trim().toLowerCase().includes("preventa");
+	}
+
+	setPreventaVipMode(enabled, { fromPriceList = false } = {}) {
+		const isVip = Boolean(enabled);
+		this.state.isPreventaVip = isVip;
+		this.wrapper.find("#cima-enable-preventa-vip").prop("checked", isVip);
+		if (isVip) {
+			this.state.applyAutoDiscount = false;
+			this.wrapper.find("#cima-apply-auto-discount").prop("checked", false);
+			this.checkVipEligibility();
+		} else {
+			this.state.vipEligibility = null;
+			this.state.vipExceptionNote = "";
+			this.wrapper.find("#cima-vip-exception-note").val("");
+			this.wrapper.find("#cima-vip-eligibility-box").hide().empty();
+			this.wrapper.find("#cima-vip-exception-box").hide();
+			if (fromPriceList) {
+				const defaultAuto = this.state.bootstrap?.auto_discount_enabled !== false;
+				this.state.applyAutoDiscount = defaultAuto;
+				this.wrapper.find("#cima-apply-auto-discount").prop("checked", defaultAuto);
+			}
+		}
+		this.updateQuoteButtonLabel();
+		this.updateSummaryFromCart();
+		this.updateEmitButtonState();
+	}
+
+	resetPreventaVipControls() {
+		this.state.vipExceptionNote = "";
+		this.wrapper.find("#cima-vip-exception-note").val("");
+		const stayVip = this.isPreventaPriceListName(this.state.priceList);
+		this.setPreventaVipMode(stayVip, { fromPriceList: true });
+	}
+
+	updateQuoteButtonLabel() {
+		const btn = this.wrapper.find("#cima-btn-quote");
+		if (this.state.isPreventaVip) {
+			btn.text("🌟 GUARDAR RESERVA PREVENTA VIP (40%/60% · Sin descontar stock)");
+			btn.css({
+				background: "#0f172a",
+				borderColor: "#d4a017",
+				color: "#fcd34d",
+			});
+		} else {
+			btn.text("📋 GUARDAR COMO COTIZACIÓN (Sin descontar stock)");
+			btn.css({
+				background: "",
+				borderColor: "",
+				color: "",
+			});
+		}
+	}
+
+	checkVipEligibility() {
+		const box = this.wrapper.find("#cima-vip-eligibility-box");
+		const excBox = this.wrapper.find("#cima-vip-exception-box");
+		if (!this.state.isPreventaVip) {
+			box.hide().empty();
+			excBox.hide();
+			return;
+		}
+		const cust = (this.state.selectedCustomer || "").trim();
+		if (!cust) {
+			this.state.vipEligibility = null;
+			box.html(
+				`<div class="small" style="padding:6px 8px;background:#fefce8;border:1px dashed #ca8a04;border-radius:6px;color:#854d0e;">Selecciona un cliente para verificar requisitos sugeridos VIP (compra en los últimos 30 días y sin mora).</div>`
+			).show();
+			excBox.hide();
+			return;
+		}
+		const seq = ++this._vipEligSeq;
+		box.html(`<div class="small text-muted" style="padding:4px 6px;">Verificando historial VIP del cliente...</div>`).show();
+		frappe.call({
+			method: "cima_ve.api.quotations.check_preventa_vip_eligibility",
+			args: { customer: cust },
+			callback: (r) => {
+				if (seq !== this._vipEligSeq || !this.state.isPreventaVip) return;
+				const res = r.message || {};
+				this.state.vipEligibility = res;
+				if (res.eligible) {
+					const lastTxt = res.last_purchase_date
+						? `Última compra: ${frappe.utils.escape_html(res.last_purchase_date)} (hace ${Number(res.days_since_last_purchase || 0)} días)`
+						: "Cliente activo";
+					box.html(`
+						<div style="padding:7px 9px;background:#ecfdf5;border:1px solid #10b981;border-radius:6px;color:#065f46;font-size:12px;">
+							<strong>✅ Cliente cumple requisitos VIP sugeridos</strong>
+							<div class="small">${lastTxt} · Sin facturas abiertas ni mora.</div>
+						</div>
+					`).show();
+					excBox.hide();
+				} else {
+					const warns = Array.isArray(res.warnings) ? res.warnings : [];
+					const listHtml = warns.map((w) => `<li>${frappe.utils.escape_html(w)}</li>`).join("");
+					box.html(`
+						<div style="padding:7px 9px;background:#fff7ed;border:1px solid #f59e0b;border-radius:6px;color:#9a3412;font-size:12px;">
+							<strong>⚠️ Aviso sugerido VIP (no bloquea la reserva):</strong>
+							<ul style="margin:4px 0 4px 18px;padding:0;">${listHtml}</ul>
+							<div class="small" style="color:#7c2d12;">Puedes guardar la reserva igualmente si el cliente se compromete a cumplir.</div>
+						</div>
+					`).show();
+					excBox.show();
+				}
+			},
+			error: () => {
+				if (seq !== this._vipEligSeq || !this.state.isPreventaVip) return;
+				box.html(
+					`<div class="small text-muted" style="padding:4px 6px;">No se pudo consultar el historial VIP (puedes continuar con la reserva).</div>`
+				).show();
+				excBox.show();
+			},
+		});
 	}
 
 	getActiveCommissionRule() {
@@ -1548,24 +1710,38 @@ class CimaSellerPortal {
 
 	renderSummary(base) {
 		const d = this.computeGlobalDiscounts(base);
+		const isVip = Boolean(this.state.isPreventaVip);
 		const bsRate = this.getBsRate();
-		const totalBs = bsRate > 0 ? Number((d.finalTotal * bsRate).toFixed(2)) : 0;
+		const totalBs = !isVip && bsRate > 0 ? Number((d.finalTotal * bsRate).toFixed(2)) : 0;
 		const autoLine = d.autoAmount > 0
 			? `<div class="cima-summary-line cima-text-warn"><span>Descuento automático (${d.autoPct}% · ${frappe.utils.escape_html(d.autoLabel)}):</span><strong>-${d.autoAmount.toFixed(2)}</strong></div>`
 			: "";
 		const manualLine = d.manualAmount > 0
 			? `<div class="cima-summary-line cima-text-warn"><span>Descuento manual (${d.manualPct}%):</span><strong>-${d.manualAmount.toFixed(2)}</strong></div>`
 			: "";
-		const bsLine = bsRate > 0
-			? `<div class="cima-summary-line cima-text-accent" style="font-weight:700;margin-top:4px;"><span>TOTAL (Bs.):</span><strong>${this.formatBs(totalBs)}</strong></div>
-			   <div class="small text-muted text-right">Tasa: Bs. ${bsRate.toFixed(2)} / USD</div>`
-			: "";
+		let extraLines = "";
+		if (isVip) {
+			const dep40 = Number((d.finalTotal * 0.4).toFixed(2));
+			const bal60 = Number(Math.max(d.finalTotal - dep40, 0).toFixed(2));
+			extraLines = `
+				<div class="cima-summary-line" style="margin-top:6px;padding:6px 8px;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;color:#92400e;font-weight:700;">
+					<span>Anticipo 40% hoy (USD):</span><strong>$${dep40.toFixed(2)}</strong>
+				</div>
+				<div class="cima-summary-line" style="margin-top:3px;color:#334155;">
+					<span>Saldo 60% al arribo (USD):</span><strong>$${bal60.toFixed(2)}</strong>
+				</div>
+				<div class="small text-muted text-right" style="margin-top:2px;">Exclusivo Divisas (USD) · No aplica Bs / BCV</div>
+			`;
+		} else if (bsRate > 0) {
+			extraLines = `<div class="cima-summary-line cima-text-accent" style="font-weight:700;margin-top:4px;"><span>TOTAL (Bs.):</span><strong>${this.formatBs(totalBs)}</strong></div>
+			   <div class="small text-muted text-right">Tasa: Bs. ${bsRate.toFixed(2)} / USD</div>`;
+		}
 		this.wrapper.find("#cima-tax-summary").html(`
 			<div class="cima-summary-line"><span>Subtotal:</span><strong>${d.subtotal.toFixed(2)}</strong></div>
 			${autoLine}
 			${manualLine}
-			<div class="cima-summary-total"><span>TOTAL:</span><span>${d.finalTotal.toFixed(2)}</span></div>
-			${bsLine}
+			<div class="cima-summary-total"><span>${isVip ? "TOTAL RESERVA (USD):" : "TOTAL:"}</span><span>${d.finalTotal.toFixed(2)}</span></div>
+			${extraLines}
 		`);
 		this.updateServiceMarginPreview(d.finalTotal);
 	}
@@ -1681,6 +1857,9 @@ class CimaSellerPortal {
 							this.wrapper.find("#cima-customer-email").val(r.message.email_id || values.email || "");
 							this.loadCustomers("");
 							this.renderCart();
+							if (this.state.isPreventaVip) {
+								this.checkVipEligibility();
+							}
 							d.hide();
 							frappe.show_alert({ message: "Cliente creado", indicator: "green" });
 						}
@@ -1835,8 +2014,8 @@ class CimaSellerPortal {
 		}
 
 		const btn = this.wrapper.find("#cima-btn-quote");
-		const origLabel = "📋 GUARDAR COMO COTIZACIÓN (Sin descontar stock)";
-		btn.prop("disabled", true).text("Guardando Cotización...");
+		const isVip = Boolean(this.state.isPreventaVip);
+		btn.prop("disabled", true).text(isVip ? "Guardando Reserva Preventa VIP..." : "Guardando Cotización...");
 
 		const submitArgs = {
 			customer: this.state.selectedCustomer,
@@ -1849,6 +2028,9 @@ class CimaSellerPortal {
 			apply_auto_discount: this.state.applyAutoDiscount ? 1 : 0,
 			manual_discount_enabled: this.state.manualDiscountEnabled ? 1 : 0,
 			manual_discount_percentage: this.state.manualDiscountEnabled ? Number(this.state.manualDiscountPct || 0) : 0,
+			is_preventa_vip: isVip ? 1 : 0,
+			deposit_pct: 40,
+			vip_exception_note: (this.state.vipExceptionNote || this.wrapper.find("#cima-vip-exception-note").val() || "").trim(),
 		};
 		if (this.canSelectSeller() && this.state.selectedSellerUser) {
 			submitArgs.seller_user = this.state.selectedSellerUser;
@@ -1862,7 +2044,7 @@ class CimaSellerPortal {
 			method: "cima_ve.api.quotations.create_quick_quotation",
 			args: submitArgs,
 			callback: (r) => {
-				btn.text(origLabel);
+				this.updateQuoteButtonLabel();
 				if (r.message) {
 					const qRes = r.message;
 					const defaultAuto = this.state.bootstrap?.auto_discount_enabled !== false;
@@ -1880,18 +2062,27 @@ class CimaSellerPortal {
 					this.wrapper.find("#cima-discount-pct").val("0");
 					this.wrapper.find("#cima-manual-discount-box").hide();
 					this.resetSharedSaleControls();
+					this.resetPreventaVipControls();
 					this.renderCart();
 					this.renderResultBanner();
+					const docTitle = qRes.is_preventa_vip
+						? `Reserva Preventa VIP — ${qRes.quotation}`
+						: `Cotización — ${qRes.quotation}`;
+					const docFilename = qRes.is_preventa_vip
+						? `Reserva_Preventa_VIP_${qRes.quotation}.pdf`
+						: `Cotizacion_${qRes.quotation}.pdf`;
 					frappe.show_alert({
-						message: `Cotización ${qRes.quotation} guardada (Sin descontar inventario)`,
-						indicator: "blue",
+						message: qRes.is_preventa_vip
+							? `Reserva Preventa VIP ${qRes.quotation} guardada (Anticipo 40%: $${Number(qRes.deposit_required_usd || 0).toFixed(2)} USD)`
+							: `Cotización ${qRes.quotation} guardada (Sin descontar inventario)`,
+						indicator: qRes.is_preventa_vip ? "orange" : "blue",
 					});
 					if (window.CimaViewer && qRes.html) {
 						window.CimaViewer.openDocument({
-							title: `Cotización — ${qRes.quotation}`,
+							title: docTitle,
 							html: qRes.html,
 							pdfUrl: qRes.pdf_url || "",
-							filename: `Cotizacion_${qRes.quotation}.pdf`,
+							filename: docFilename,
 						});
 					}
 				} else {
@@ -1899,7 +2090,7 @@ class CimaSellerPortal {
 				}
 			},
 			error: () => {
-				btn.text(origLabel);
+				this.updateQuoteButtonLabel();
 				this.updateEmitButtonState();
 			},
 		});
@@ -1938,7 +2129,11 @@ class CimaSellerPortal {
 				const custEsc = frappe.utils.escape_html(q.customer_name || q.customer || "");
 				const sellerEsc = frappe.utils.escape_html(q.seller_name || q.seller_user || "");
 				const totalUsd = Number(q.grand_total || 0).toFixed(2);
-				const bsSub = bsRate > 0 ? `<div class="small text-muted">${this.formatBs(Number(q.grand_total || 0) * bsRate)}</div>` : "";
+				const isVip = Boolean(q.is_preventa_vip);
+				const bsSub = !isVip && bsRate > 0 ? `<div class="small text-muted">${this.formatBs(Number(q.grand_total || 0) * bsRate)}</div>` : "";
+				const vipSub = isVip
+					? `<div class="small" style="color:#92400e;font-weight:600;">40%: $${Number(q.deposit_required_usd || 0).toFixed(2)} · Pagado: $${Number(q.deposit_paid_usd || 0).toFixed(2)}</div>`
+					: "";
 				const isCancelled = Number(q.docstatus) === 2 || q.status === "Cancelada";
 				const isConverted = Boolean(q.converted_dn) || q.status === "Ordered";
 				let badgeHtml = `<span class="indicator-pill blue">Abierta</span>`;
@@ -1947,12 +2142,22 @@ class CimaSellerPortal {
 				} else if (isConverted) {
 					const dnEsc = frappe.utils.escape_html(q.converted_dn || "");
 					badgeHtml = `<span class="indicator-pill green">Convertida${dnEsc ? ` (${dnEsc})` : ""}</span>`;
+				} else if (isVip) {
+					const depStatus = frappe.utils.escape_html(q.deposit_status || "Pendiente 40%");
+					const pillColor = q.is_confirmed ? "green" : "orange";
+					badgeHtml = `<span class="indicator-pill ${pillColor}">${depStatus}</span>`;
 				}
+				const vipCodeTag = isVip
+					? `<div style="margin-top:3px;"><span style="display:inline-block;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;border-radius:999px;padding:1px 7px;font-size:10px;font-weight:700;">🌟 PREVENTA VIP</span></div>`
+					: "";
 				const discBadge = Number(q.discount_amount || 0) > 0
 					? `<div class="small text-muted">Desc: -$${Number(q.discount_amount).toFixed(2)}</div>`
-					: `<div class="small text-muted">${q.apply_auto_discount ? "" : "Sin desc. auto"}</div>`;
+					: `<div class="small text-muted">${isVip ? "Solo Divisas USD" : (q.apply_auto_discount ? "" : "Sin desc. auto")}</div>`;
 				const actionsHtml = [
 					`<button type="button" class="btn btn-xs btn-default" data-qtn-pdf="${qEsc}" title="Ver / Descargar / Compartir PDF">📄 PDF</button>`,
+					isVip && !isCancelled && !isConverted
+						? `<button type="button" class="btn btn-xs btn-warning" data-qtn-deposit="${qEsc}" title="Registrar anticipo 40% en divisas (USD)">💵 40%</button>`
+						: "",
 					!isCancelled && !isConverted
 						? `<button type="button" class="btn btn-xs btn-success" data-qtn-convert="${qEsc}" title="Convertir a Nota de Entrega (descuenta inventario)">✅ A Nota</button>`
 						: "",
@@ -1964,7 +2169,7 @@ class CimaSellerPortal {
 					.join(" ");
 				return `
 					<tr>
-						<td><code>${qEsc}</code></td>
+						<td><code>${qEsc}</code>${vipCodeTag}</td>
 						<td>
 							<div>${frappe.utils.escape_html(q.transaction_date || "")}</div>
 							<div class="small text-muted">Válida: ${frappe.utils.escape_html(q.valid_till || "-")}</div>
@@ -1977,6 +2182,7 @@ class CimaSellerPortal {
 						<td class="text-center">${Number(q.items_count || 0)}</td>
 						<td class="text-right">
 							<strong>$${totalUsd}</strong>
+							${vipSub}
 							${bsSub}
 							${discBadge}
 						</td>
@@ -1994,16 +2200,19 @@ class CimaSellerPortal {
 			method: "cima_ve.api.quotations.get_quotation_document",
 			args: { quotation: qName },
 			freeze: true,
-			freeze_message: "Preparando cotización...",
+			freeze_message: "Preparando documento...",
 			callback: (r) => {
 				if (!r.message) return;
 				const doc = r.message;
+				const isVip = Boolean(doc.is_preventa_vip);
+				const docTitle = isVip ? `Reserva Preventa VIP — ${doc.quotation}` : `Cotización — ${doc.quotation}`;
+				const docFile = isVip ? `Reserva_Preventa_VIP_${doc.quotation}.pdf` : `Cotizacion_${doc.quotation}.pdf`;
 				if (window.CimaViewer) {
 					window.CimaViewer.openDocument({
-						title: `Cotización — ${doc.quotation}`,
+						title: docTitle,
 						html: doc.html || "",
 						pdfUrl: doc.pdf_url || "",
-						filename: `Cotizacion_${doc.quotation}.pdf`,
+						filename: docFile,
 					});
 				} else if (doc.pdf_url) {
 					window.open(doc.pdf_url, "_blank");
@@ -2012,10 +2221,187 @@ class CimaSellerPortal {
 		});
 	}
 
+	openRecordPreventaDepositDialog(qName) {
+		const q = (this.state.quotations || []).find((row) => row.name === qName);
+		if (!q) return;
+		const totalUsd = Number(q.grand_total || 0);
+		const reqUsd = Number(q.deposit_required_usd || (totalUsd * 0.4));
+		const paidUsd = Number(q.deposit_paid_usd || 0);
+		const rem40 = Math.max(Number((reqUsd - paidUsd).toFixed(2)), 0);
+		const remTotal = Math.max(Number((totalUsd - paidUsd).toFixed(2)), 0);
+		const defaultAmt = rem40 > 0.01 ? rem40 : remTotal;
+
+		const d = new frappe.ui.Dialog({
+			title: `💵 Registrar Anticipo Preventa VIP — ${q.name}`,
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "info",
+					options: `
+						<div class="alert alert-warning" style="margin-bottom:10px;">
+							<div><strong>Cliente:</strong> ${frappe.utils.escape_html(q.customer_name || q.customer)}</div>
+							<div><strong>Total Reserva:</strong> $${totalUsd.toFixed(2)} USD · <strong>Anticipo 40%:</strong> $${reqUsd.toFixed(2)} USD</div>
+							<div><strong>Ya abonado:</strong> $${paidUsd.toFixed(2)} USD · <strong>Falta para confirmar 40%:</strong> $${rem40.toFixed(2)} USD</div>
+							<div class="small mt-1"><strong>Exclusivo en Divisas (USD):</strong> Zelle, Binance Pay / USDT o Efectivo USD. Al guardar se actualizará el PDF con el sello de cupo confirmado.</div>
+						</div>
+					`,
+				},
+				{
+					label: "Método de Pago (Solo Divisas USD)",
+					fieldname: "payment_method",
+					fieldtype: "Select",
+					options: "Zelle\nBinance Pay / USDT\nEfectivo USD\nDivisas USD",
+					default: "Zelle",
+					reqd: 1,
+				},
+				{
+					label: "Monto Recibido (USD)",
+					fieldname: "amount_usd",
+					fieldtype: "Float",
+					default: defaultAmt,
+					reqd: 1,
+				},
+				{
+					label: "N° de Referencia / Comprobante",
+					fieldname: "reference",
+					fieldtype: "Data",
+					description: "Ej: Confirmación Zelle, ID Binance Pay o N° recibo de caja",
+				},
+				{
+					label: "Fecha del Pago",
+					fieldname: "payment_date",
+					fieldtype: "Date",
+					default: frappe.datetime.get_today(),
+					reqd: 1,
+				},
+				{
+					label: "Observaciones (opcional)",
+					fieldname: "notes",
+					fieldtype: "Small Text",
+				},
+			],
+			primary_action_label: "Registrar Anticipo USD",
+			primary_action: (values) => {
+				const amt = Number(values.amount_usd || 0);
+				if (isNaN(amt) || amt <= 0) {
+					frappe.msgprint("Ingresa un monto en USD mayor a 0.");
+					return;
+				}
+				d.hide();
+				frappe.call({
+					method: "cima_ve.api.quotations.record_preventa_deposit",
+					args: {
+						quotation: q.name,
+						amount_usd: amt,
+						payment_method: values.payment_method,
+						reference: (values.reference || "").trim(),
+						payment_date: values.payment_date,
+						notes: (values.notes || "").trim(),
+					},
+					freeze: true,
+					freeze_message: "Registrando anticipo Preventa VIP...",
+					callback: (r) => {
+						if (!r.message) return;
+						const res = r.message;
+						frappe.show_alert({
+							message: `Anticipo $${amt.toFixed(2)} USD registrado — ${res.deposit_status}`,
+							indicator: res.is_confirmed ? "green" : "orange",
+						});
+						this.loadQuotations();
+						if (window.CimaViewer && res.html) {
+							window.CimaViewer.openDocument({
+								title: `Reserva Preventa VIP — ${res.quotation}`,
+								html: res.html,
+								pdfUrl: res.pdf_url || "",
+								filename: `Reserva_Preventa_VIP_${res.quotation}.pdf`,
+							});
+						}
+					},
+				});
+			},
+		});
+		d.show();
+	}
+
+	openPreventaQuotasDialog() {
+		frappe.call({
+			method: "cima_ve.api.quotations.get_preventa_reserved_quotas",
+			freeze: true,
+			freeze_message: "Consultando cupos Preventa VIP...",
+			callback: (r) => {
+				const data = r.message || {};
+				const items = data.items || [];
+				const rowsHtml = items.length
+					? items
+							.map(
+								(it) => `
+									<tr>
+										<td><code>${frappe.utils.escape_html(it.item_code)}</code></td>
+										<td>${frappe.utils.escape_html(it.item_name)}</td>
+										<td class="text-right" style="color:#065f46;font-weight:700;">${Number(it.confirmed_qty || 0)}</td>
+										<td class="text-right" style="color:#b45309;">${Number(it.pending_qty || 0)}</td>
+										<td class="text-right"><strong>${Number(it.total_reserved_qty || 0)}</strong></td>
+										<td class="text-center">${Number(it.reservations_count || 0)}</td>
+									</tr>
+								`
+							)
+							.join("")
+					: `<tr><td colspan="6" class="text-center text-muted p-4">Aún no hay reservas activas de Preventa VIP.</td></tr>`;
+
+				const html = `
+					<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px;">
+						<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;">
+							<div class="small text-muted">Reservas activas</div>
+							<div style="font-size:18px;font-weight:800;color:#0f172a;">${Number(data.total_reservations || 0)}</div>
+							<div class="small" style="color:#065f46;">${Number(data.confirmed_reservations || 0)} confirmadas · ${Number(data.pending_reservations || 0)} pend.</div>
+						</div>
+						<div style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;padding:8px 10px;">
+							<div class="small text-muted">Unidades confirmadas (40%)</div>
+							<div style="font-size:18px;font-weight:800;color:#065f46;">${Number(data.confirmed_units || 0)}</div>
+							<div class="small text-muted">Pendientes: ${Number(data.pending_units || 0)}</div>
+						</div>
+						<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:8px 10px;">
+							<div class="small text-muted">Monto reservado (USD)</div>
+							<div style="font-size:18px;font-weight:800;color:#92400e;">$${Number(data.total_reserved_usd || 0).toFixed(2)}</div>
+							<div class="small" style="color:#065f46;">Anticipos: $${Number(data.total_deposits_paid_usd || 0).toFixed(2)}</div>
+						</div>
+					</div>
+					<div class="table-responsive" style="max-height:420px;overflow-y:auto;">
+						<table class="table table-bordered table-condensed" style="font-size:12.5px;">
+							<thead>
+								<tr>
+									<th>Código</th>
+									<th>Producto</th>
+									<th class="text-right">Confirmado 40%</th>
+									<th class="text-right">Pendiente 40%</th>
+									<th class="text-right">Total Reservado</th>
+									<th class="text-center">Reservas</th>
+								</tr>
+							</thead>
+							<tbody>${rowsHtml}</tbody>
+						</table>
+					</div>
+				`;
+
+				const d = new frappe.ui.Dialog({
+					title: "📊 Consolidado de Cupos — Preventa VIP 2027",
+					size: "large",
+					fields: [{ fieldtype: "HTML", fieldname: "quotas_html", options: html }],
+					primary_action_label: "Cerrar",
+					primary_action: () => d.hide(),
+				});
+				d.show();
+			},
+		});
+	}
+
 	openConvertQuotationDialog(qName) {
 		const q = (this.state.quotations || []).find((row) => row.name === qName);
 		if (!q) return;
 		const defaultDue = frappe.datetime.add_days(frappe.datetime.get_today(), 7);
+		const vipDepositNotice = q.is_preventa_vip && Number(q.deposit_paid_usd || 0) > 0
+			? `<div class="small mt-1" style="color:#065f46;font-weight:700;">✅ Anticipo Preventa VIP ya registrado: $${Number(q.deposit_paid_usd || 0).toFixed(2)} USD · Saldo restante al arribo: $${Math.max(Number(q.grand_total || 0) - Number(q.deposit_paid_usd || 0), 0).toFixed(2)} USD (se anotará en la Nota de Entrega).</div>`
+			: "";
 		const d = new frappe.ui.Dialog({
 			title: `Convertir ${q.name} a Nota de Entrega`,
 			fields: [
@@ -2026,6 +2412,7 @@ class CimaSellerPortal {
 						<div class="alert alert-info" style="margin-bottom:10px;">
 							<div><strong>Cliente:</strong> ${frappe.utils.escape_html(q.customer_name || q.customer)}</div>
 							<div><strong>Total Cotizado:</strong> $${Number(q.grand_total || 0).toFixed(2)} (${Number(q.items_count || 0)} productos)</div>
+							${vipDepositNotice}
 							<div class="small mt-1">Al confirmar, se emitirá una Nota de Entrega oficial con estos mismos precios y <strong>ahora sí se descontará el inventario</strong>.</div>
 						</div>
 					`,
@@ -2106,18 +2493,30 @@ class CimaSellerPortal {
 		if (qRes && !this.state.lastInvoiceResult) {
 			const qName = qRes.quotation || "";
 			const qEsc = frappe.utils.escape_html(qName);
+			const isVip = Boolean(qRes.is_preventa_vip);
 			const pdfHref = qRes.pdf_url || `/api/method/cima_ve.api.quotations.download_quotation_pdf?quotation=${encodeURIComponent(qName)}`;
 			const bsRate = this.getBsRate();
-			const bannerBs = bsRate > 0 ? ` (${this.formatBs(Number(qRes.grand_total || 0) * bsRate)})` : "";
+			const bannerBs = !isVip && bsRate > 0 ? ` (${this.formatBs(Number(qRes.grand_total || 0) * bsRate)})` : "";
 			const discNote = Number(qRes.discount_amount || 0) > 0
 				? ` · <strong>Descuento:</strong> -$${Number(qRes.discount_amount).toFixed(2)}`
-				: (qRes.apply_auto_discount === false ? ` · <strong>Sin descuento automático (&gt;$500)</strong>` : "");
+				: (qRes.apply_auto_discount === false && !isVip ? ` · <strong>Sin descuento automático (&gt;$500)</strong>` : "");
+			const vipSplitNote = isVip
+				? ` · <strong>Anticipo 40%:</strong> $${Number(qRes.deposit_required_usd || 0).toFixed(2)} USD · <strong>Saldo 60% al arribo:</strong> $${Number(qRes.balance_on_arrival_usd || 0).toFixed(2)} USD`
+				: "";
+			const bannerStyle = isVip
+				? "background:#fffbeb;border-color:#f59e0b;color:#78350f;"
+				: "background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;";
+			const bannerHeading = isVip
+				? "🌟 Reserva Preventa VIP guardada (Solo Divisas · Sin descontar inventario):"
+				: "📋 Cotización guardada (Sin descontar inventario):";
+			const pdfTitle = isVip ? `Reserva Preventa VIP — ${qEsc}` : `Cotización — ${qEsc}`;
+			const pdfFile = isVip ? `Reserva_Preventa_VIP_${qEsc}.pdf` : `Cotizacion_${qEsc}.pdf`;
 			box.html(`
-				<div class="cima-result-banner" style="background:#eff6ff;border-color:#93c5fd;color:#1e3a8a;">
-					<div><strong>📋 Cotización guardada (Sin descontar inventario):</strong> ${qEsc} — Cliente: ${frappe.utils.escape_html(qRes.customer_name || qRes.customer || "")} — Total: ${frappe.utils.escape_html(qRes.currency || "USD")} ${Number(qRes.grand_total || 0).toFixed(2)}${bannerBs}</div>
+				<div class="cima-result-banner" style="${bannerStyle}">
+					<div><strong>${bannerHeading}</strong> ${qEsc} — Cliente: ${frappe.utils.escape_html(qRes.customer_name || qRes.customer || "")} — Total: ${frappe.utils.escape_html(qRes.currency || "USD")} ${Number(qRes.grand_total || 0).toFixed(2)}${bannerBs}</div>
 					<div class="small mt-1">
-						<strong>Válida hasta:</strong> ${frappe.utils.escape_html(qRes.valid_till || "")}${discNote} ·
-						<a href="${pdfHref}" data-cima-pdf-url="${pdfHref}" data-cima-title="Cotización — ${qEsc}" data-cima-filename="Cotizacion_${qEsc}.pdf" style="font-weight:700;">Ver / Compartir PDF</a> ·
+						<strong>Válida hasta:</strong> ${frappe.utils.escape_html(qRes.valid_till || "")}${vipSplitNote}${discNote} ·
+						<a href="${pdfHref}" data-cima-pdf-url="${pdfHref}" data-cima-title="${pdfTitle}" data-cima-filename="${pdfFile}" style="font-weight:700;">Ver / Compartir PDF</a> ·
 						<a href="javascript:void(0)" data-action="tab-quotations" style="font-weight:700;">Ver en Cotizaciones</a>
 					</div>
 				</div>
