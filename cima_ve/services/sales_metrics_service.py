@@ -91,6 +91,8 @@ def _extract_note_payment_events(note: dict, estado: str, paid_total: float) -> 
     fallback_date = _iso_date_str(note.get("ve_ne_fecha_resolucion")) or sale_date
     fallback_method = str(note.get("ve_ne_metodo_pago") or "").strip() or "Sin método"
     fallback_ref = str(note.get("ve_ne_referencia_pago") or "").strip()
+    fallback_proof = str(note.get("ve_ne_comprobante_url") or "").strip()
+    fallback_bank = str(note.get("ve_ne_banco_pago") or "").strip()
 
     history = parse_payment_history(note.get("ve_ne_historial_pagos"))
     events: list[dict] = []
@@ -100,6 +102,8 @@ def _extract_note_payment_events(note: dict, estado: str, paid_total: float) -> 
             continue
         paid_at_raw = str(h.get("paid_at") or "").strip()
         paid_date = _iso_date_str(paid_at_raw) or fallback_date
+        proof_url = str(h.get("screenshot_url") or h.get("proof_url") or fallback_proof).strip()
+        bank_name = str(h.get("bank") or h.get("destination_bank") or fallback_bank).strip()
         events.append(
             {
                 "paid_at": paid_at_raw or paid_date,
@@ -109,6 +113,8 @@ def _extract_note_payment_events(note: dict, estado: str, paid_total: float) -> 
                 "exchange_rate": round(_to_float(h.get("exchange_rate")), 4),
                 "method": str(h.get("method") or fallback_method).strip() or "Sin método",
                 "reference": str(h.get("reference") or fallback_ref).strip(),
+                "screenshot_url": proof_url,
+                "bank": bank_name,
                 "payment_entry": str(h.get("payment_entry") or "").strip(),
                 "recorded_by": str(h.get("user") or note.get("ve_ne_usuario_resolucion") or "").strip(),
             }
@@ -124,6 +130,8 @@ def _extract_note_payment_events(note: dict, estado: str, paid_total: float) -> 
                 "exchange_rate": round(_to_float(note.get("ve_ne_tasa_cambio")), 4),
                 "method": fallback_method,
                 "reference": fallback_ref,
+                "screenshot_url": fallback_proof,
+                "bank": fallback_bank,
                 "payment_entry": "",
                 "recorded_by": str(note.get("ve_ne_usuario_resolucion") or "").strip(),
             }
@@ -227,7 +235,13 @@ def compute_separated_sales_and_collections_metrics(
         }
     )
     payment_method_buckets: dict[str, dict] = defaultdict(
-        lambda: {"method": "", "payment_count": 0, "total_collected": 0.0, "total_collected_bs": 0.0}
+        lambda: {
+            "method": "",
+            "payment_count": 0,
+            "with_capture_count": 0,
+            "total_collected": 0.0,
+            "total_collected_bs": 0.0,
+        }
     )
     customer_buckets: dict[str, dict] = {}
     sales_rows: list[dict] = []
@@ -264,6 +278,11 @@ def compute_separated_sales_and_collections_metrics(
             currency_resolved = True
 
         estado, sale_total, paid_total, pending_total = _normalize_note_amounts(note)
+        payment_events = _extract_note_payment_events(note, estado, paid_total)
+        note_first_proof = str(note.get("ve_ne_comprobante_url") or "").strip() or next(
+            (ev.get("screenshot_url") for ev in payment_events if ev.get("screenshot_url")),
+            "",
+        )
         net_val = round(_to_float(note.get("net_total")) or sale_total, 2)
         tax_val = round(_to_float(note.get("total_taxes_and_charges")), 2)
         igtf_val = round(_to_float(note.get("ve_igtf_amount")), 2)
@@ -407,6 +426,7 @@ def compute_separated_sales_and_collections_metrics(
                     "canal_venta": channel,
                     "ve_ne_estado": estado,
                     "ve_ne_metodo_pago": str(note.get("ve_ne_metodo_pago") or ""),
+                    "screenshot_url": note_first_proof,
                     "grand_total": round(eff_sale, 2),
                     "full_note_total": round(sale_total, 2),
                     "paid_amount": round(eff_paid, 2),
@@ -423,7 +443,6 @@ def compute_separated_sales_and_collections_metrics(
         # ------------------------------------------------------------------
         # UNIVERSO 2: INGRESOS / COBROS REALES EN EL PERÍODO (paid_date en rango)
         # ------------------------------------------------------------------
-        payment_events = _extract_note_payment_events(note, estado, paid_total)
         for ev in payment_events:
             pdate = ev["paid_date"]
             if not _in_date_range(pdate, clean_from, clean_to):
@@ -469,6 +488,8 @@ def compute_separated_sales_and_collections_metrics(
             pmb = payment_method_buckets[pm]
             pmb["method"] = pm
             pmb["payment_count"] += 1
+            if ev.get("screenshot_url"):
+                pmb["with_capture_count"] += 1
             pmb["total_collected"] += eff_ev_amt
             pmb["total_collected_bs"] += eff_ev_bs
 
@@ -511,6 +532,8 @@ def compute_separated_sales_and_collections_metrics(
                     "canal_venta": channel,
                     "method": pm,
                     "reference": ev["reference"],
+                    "screenshot_url": ev.get("screenshot_url") or "",
+                    "bank": ev.get("bank") or "",
                     "amount": round(eff_ev_amt, 2),
                     "full_payment_amount": round(ev_amt, 2),
                     "amount_bs": round(eff_ev_bs, 2),
@@ -575,6 +598,7 @@ def compute_separated_sales_and_collections_metrics(
             {
                 "method": pmb["method"],
                 "payment_count": pmb["payment_count"],
+                "with_capture_count": pmb["with_capture_count"],
                 "total_collected": round(pmb["total_collected"], 2),
                 "total_collected_bs": round(pmb["total_collected_bs"], 2),
                 "share_pct": share_pct,

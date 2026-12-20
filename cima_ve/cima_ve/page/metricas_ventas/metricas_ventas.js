@@ -24,6 +24,7 @@ class CimaSalesMetrics {
 			sales_channel: "",
 			company: "",
 			collection_filter: "all",
+			payment_method: "",
 			data: null,
 		};
 
@@ -155,7 +156,7 @@ class CimaSalesMetrics {
 					<div class="cima-metrics-card">
 						<div class="cima-metrics-card-header">
 							<div class="cima-metrics-card-title">Ingresos por Método de Pago</div>
-							<div class="text-muted small">Conciliación de caja y bancos</div>
+							<div class="text-muted small">Haz clic en un método para ver su desglose de pagos y captures</div>
 						</div>
 						<div id="cm-by-payment-method"></div>
 					</div>
@@ -212,35 +213,48 @@ class CimaSalesMetrics {
 					</div>
 				</div>
 
-				<div class="cima-metrics-card">
+				<div class="cima-metrics-card" id="cm-collections-card">
 					<div class="cima-metrics-card-header">
 						<div>
 							<div class="cima-metrics-card-title">💵 Detalle de Ingresos / Pagos Registrados en el Período</div>
-							<div class="text-muted small">Filtrado estrictamente por fecha real en que entró el pago — distingue ventas del mismo período vs. cobranza de cartera anterior</div>
+							<div class="text-muted small">Filtrado estrictamente por fecha real de pago — revisa referencias, bolívares y el capture de cada pago para confirmar</div>
 						</div>
-						<div class="cima-pill-tabs" id="cm-collection-tabs">
-							<button type="button" class="cima-pill-tab active" data-col-filter="all">Todos</button>
-							<button type="button" class="cima-pill-tab" data-col-filter="same_period">Mismo período</button>
-							<button type="button" class="cima-pill-tab" data-col-filter="prior_period">Cartera anterior</button>
+						<div class="cima-collections-controls">
+							<select id="cm-payment-method-filter" class="form-control input-sm" style="width: auto; min-width: 170px;">
+								<option value="">Todos los métodos</option>
+							</select>
+							<div class="cima-pill-tabs" id="cm-collection-tabs">
+								<button type="button" class="cima-pill-tab active" data-col-filter="all">Todos</button>
+								<button type="button" class="cima-pill-tab" data-col-filter="same_period">Mismo período</button>
+								<button type="button" class="cima-pill-tab" data-col-filter="prior_period">Cartera anterior</button>
+							</div>
+							<button type="button" class="btn btn-xs btn-default" data-action="export-collections-csv">
+								⬇ Exportar CSV (Pagos)
+							</button>
 						</div>
 					</div>
-					<div class="text-muted small mb-2" id="cm-collections-count"></div>
+					<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+						<div class="text-muted small" id="cm-collections-count"></div>
+						<div id="cm-active-method-chip"></div>
+					</div>
 					<div class="table-responsive">
 						<table class="table table-bordered table-hover">
 							<thead>
 								<tr>
 									<th>Fecha Pago</th>
-									<th>Nota de Entrega</th>
+									<th>Nota / Pago</th>
 									<th>Fecha Venta Orig.</th>
 									<th>Origen</th>
 									<th>Cliente</th>
 									<th>Vendedor</th>
 									<th>Método de Pago</th>
 									<th>Referencia</th>
+									<th>Capture</th>
 									<th class="text-right">Monto Ingresado</th>
 								</tr>
 							</thead>
 							<tbody id="cm-collections-body"></tbody>
+							<tfoot id="cm-collections-tfoot" class="cima-collections-tfoot"></tfoot>
 						</table>
 					</div>
 				</div>
@@ -262,6 +276,10 @@ class CimaSalesMetrics {
 
 		root.on("click", "[data-action='export-csv']", () => {
 			this.exportByUserCsv();
+		});
+
+		root.on("click", "[data-action='export-collections-csv']", () => {
+			this.exportCollectionsCsv();
 		});
 
 		root.on("click", "[data-preset]", (e) => {
@@ -332,6 +350,37 @@ class CimaSalesMetrics {
 			const cur = (data.summary && data.summary.currency) || "USD";
 			this.renderCollections(data.collections || [], cur);
 		});
+
+		root.on("click", "[data-filter-method]", (e) => {
+			const clickedMethod = $(e.currentTarget).attr("data-filter-method") || "";
+			this.state.payment_method = this.state.payment_method === clickedMethod ? "" : clickedMethod;
+			const data = this.state.data || {};
+			const cur = (data.summary && data.summary.currency) || "USD";
+			this.renderByPaymentMethod(data.by_payment_method || [], cur);
+			this.renderCollections(data.collections || [], cur);
+			if (this.state.payment_method) {
+				const target = root.find("#cm-collections-card")[0];
+				if (target && target.scrollIntoView) {
+					target.scrollIntoView({ behavior: "smooth", block: "start" });
+				}
+			}
+		});
+
+		root.on("change", "#cm-payment-method-filter", (e) => {
+			this.state.payment_method = $(e.currentTarget).val() || "";
+			const data = this.state.data || {};
+			const cur = (data.summary && data.summary.currency) || "USD";
+			this.renderByPaymentMethod(data.by_payment_method || [], cur);
+			this.renderCollections(data.collections || [], cur);
+		});
+
+		root.on("click", "[data-action='clear-method-filter']", () => {
+			this.state.payment_method = "";
+			const data = this.state.data || {};
+			const cur = (data.summary && data.summary.currency) || "USD";
+			this.renderByPaymentMethod(data.by_payment_method || [], cur);
+			this.renderCollections(data.collections || [], cur);
+		});
 	}
 
 	fmtMoney(amount, currency = "USD") {
@@ -340,6 +389,36 @@ class CimaSalesMetrics {
 			maximumFractionDigits: 2,
 		});
 		return `${frappe.utils.escape_html(currency)} ${num}`;
+	}
+
+	fmtBs(amount) {
+		const num = Number(amount || 0).toLocaleString("es-VE", {
+			minimumFractionDigits: 2,
+			maximumFractionDigits: 2,
+		});
+		return `Bs ${num}`;
+	}
+
+	sanitizeProofUrl(rawUrl) {
+		const href = String(rawUrl || "").trim();
+		const isLocalPath = href.startsWith("/") && !href.startsWith("//") && !href.includes("\\");
+		const isHttpUrl = /^https?:\/\/[^\\/?#\s]+(?:[/?#][^\s]*)?$/i.test(href);
+		if (!href || /[\u0000-\u001f\u007f]/.test(href) || (!isLocalPath && !isHttpUrl)) {
+			return "";
+		}
+		return href;
+	}
+
+	renderCaptureCell(rawUrl, method, titleText) {
+		const href = this.sanitizeProofUrl(rawUrl);
+		if (href) {
+			return `<a href="${frappe.utils.escape_html(href)}" class="cima-capture-btn" data-cima-capture-url="${frappe.utils.escape_html(href)}" data-cima-title="${frappe.utils.escape_html(titleText || "Capture de pago")}">📎 Ver capture</a>`;
+		}
+		const lowerMethod = String(method || "").toLowerCase();
+		if (lowerMethod.includes("efectivo")) {
+			return `<span class="cima-badge-pill cima-badge-info">Efectivo</span>`;
+		}
+		return `<span class="cima-badge-pill cima-badge-warn">Sin capture</span>`;
 	}
 
 	loadMetrics() {
@@ -563,12 +642,26 @@ class CimaSalesMetrics {
 
 	renderByPaymentMethod(rows, cur) {
 		const container = this.wrapper.find("#cm-by-payment-method");
+		const methodSel = this.wrapper.find("#cm-payment-method-filter");
+		const availableMethods = rows.map((r) => r.method).filter(Boolean);
+		if (this.state.payment_method && !availableMethods.includes(this.state.payment_method)) {
+			this.state.payment_method = "";
+		}
+		methodSel
+			.html(
+				`<option value="">Todos los métodos</option>` +
+					availableMethods
+						.map((m) => `<option value="${frappe.utils.escape_html(m)}">${frappe.utils.escape_html(m)}</option>`)
+						.join("")
+			)
+			.val(this.state.payment_method);
+
 		if (!rows.length) {
 			container.html(`<div class="text-muted text-center p-4">Sin ingresos registrados en el período.</div>`);
 			return;
 		}
 		container.html(`
-			<table class="table table-sm table-bordered mb-0">
+			<table class="table table-sm table-bordered table-hover mb-0">
 				<thead>
 					<tr>
 						<th>Método de Pago</th>
@@ -581,9 +674,15 @@ class CimaSalesMetrics {
 					${rows
 						.map((r) => {
 							const pct = Math.min(Math.max(Number(r.share_pct || 0), 0), 100);
+							const isActive = this.state.payment_method && this.state.payment_method === r.method;
+							const capCount = Number(r.with_capture_count || 0);
+							const capHint = capCount > 0 ? `<div class="text-muted small">📎 ${capCount}/${r.payment_count} con capture</div>` : "";
 							return `
-								<tr>
-									<td><strong>${frappe.utils.escape_html(r.method)}</strong></td>
+								<tr class="cima-method-row ${isActive ? "active-method" : ""}" data-filter-method="${frappe.utils.escape_html(r.method)}" title="Clic para filtrar los pagos de ${frappe.utils.escape_html(r.method)}">
+									<td>
+										<strong>${frappe.utils.escape_html(r.method)}</strong>
+										${capHint}
+									</td>
 									<td class="text-right">${r.payment_count}</td>
 									<td class="text-right"><strong>${this.fmtMoney(r.total_collected, cur)}</strong></td>
 									<td>
@@ -735,6 +834,10 @@ class CimaSalesMetrics {
 								r.ve_numero_control ? `<div class="text-muted small">Ctrl: ${frappe.utils.escape_html(r.ve_numero_control)}</div>` : ""
 							}`
 						: `<span class="text-muted small">Sin factura aún</span>`;
+					const safeProof = this.sanitizeProofUrl(r.screenshot_url);
+					const proofInline = safeProof
+						? `<div class="mt-1"><a href="${frappe.utils.escape_html(safeProof)}" class="cima-capture-btn" data-cima-capture-url="${frappe.utils.escape_html(safeProof)}" data-cima-title="Capture — ${frappe.utils.escape_html(r.customer_name)} · ${frappe.utils.escape_html(r.name)}">📎 Capture</a></div>`
+						: "";
 					return `
 						<tr>
 							<td><a href="/app/${docRoute}/${encodeURIComponent(r.name)}"><strong>${frappe.utils.escape_html(r.name)}</strong></a></td>
@@ -744,7 +847,10 @@ class CimaSalesMetrics {
 							</td>
 							<td>${frappe.utils.escape_html(r.customer_name)}</td>
 							<td>${frappe.utils.escape_html(r.canal_venta)}</td>
-							<td><span class="cima-badge-pill ${statusCls}">${frappe.utils.escape_html(estado)}</span></td>
+							<td>
+								<span class="cima-badge-pill ${statusCls}">${frappe.utils.escape_html(estado)}</span>
+								${proofInline}
+							</td>
 							<td class="text-right"><strong>${this.fmtMoney(r.grand_total, invCur)}</strong></td>
 							<td class="text-right">${this.fmtMoney(r.paid_amount, invCur)}</td>
 							<td class="text-right">${this.fmtMoney(r.outstanding_amount, invCur)}</td>
@@ -756,21 +862,43 @@ class CimaSalesMetrics {
 		);
 	}
 
-	renderCollections(rows, cur) {
+	getFilteredCollections(rows) {
 		const mode = this.state.collection_filter || "all";
-		const filtered = rows.filter((r) => {
-			if (mode === "same_period") return r.origin_type === "same_period";
-			if (mode === "prior_period") return r.origin_type === "prior_period";
+		const methodFilter = this.state.payment_method || "";
+		return (rows || []).filter((r) => {
+			if (mode === "same_period" && r.origin_type !== "same_period") return false;
+			if (mode === "prior_period" && r.origin_type !== "prior_period") return false;
+			if (methodFilter && r.method !== methodFilter) return false;
 			return true;
 		});
+	}
+
+	renderCollections(rows, cur) {
+		const filtered = this.getFilteredCollections(rows);
 		const sumFiltered = filtered.reduce((acc, r) => acc + Number(r.amount || 0), 0);
+		const sumFilteredBs = filtered.reduce((acc, r) => acc + Number(r.amount_bs || 0), 0);
+
 		this.wrapper
 			.find("#cm-collections-count")
-			.text(`Mostrando ${filtered.length} de ${rows.length} pagos registrados — Subtotal vista: ${this.fmtMoney(sumFiltered, cur)}`);
+			.text(
+				`Mostrando ${filtered.length} de ${rows.length} pagos registrados — Subtotal vista: ${this.fmtMoney(sumFiltered, cur)}` +
+					(sumFilteredBs > 0 ? ` (${this.fmtBs(sumFilteredBs)})` : "")
+			);
+
+		const chipBox = this.wrapper.find("#cm-active-method-chip");
+		if (this.state.payment_method) {
+			chipBox.html(
+				`<button type="button" class="cima-active-chip" data-action="clear-method-filter" title="Quitar filtro de método">Método: ${frappe.utils.escape_html(this.state.payment_method)} ✕</button>`
+			);
+		} else {
+			chipBox.empty();
+		}
 
 		const tbody = this.wrapper.find("#cm-collections-body");
+		const tfoot = this.wrapper.find("#cm-collections-tfoot");
 		if (!filtered.length) {
-			tbody.html(`<tr><td colspan="9" class="text-center text-muted">No hay pagos registrados para este filtro.</td></tr>`);
+			tbody.html(`<tr><td colspan="10" class="text-center text-muted">No hay pagos registrados para este filtro.</td></tr>`);
+			tfoot.empty();
 			return;
 		}
 		tbody.html(
@@ -785,12 +913,23 @@ class CimaSalesMetrics {
 					const sharedBadge = r.is_shared
 						? ` <span class="cima-badge-pill cima-badge-info">Compartida</span>`
 						: "";
+					const peLink = r.payment_entry
+						? `<div class="small"><a href="/app/payment-entry/${encodeURIComponent(r.payment_entry)}" class="text-muted">${frappe.utils.escape_html(r.payment_entry)}</a></div>`
+						: "";
+					const bankHint = r.bank
+						? `<div class="text-muted small">${frappe.utils.escape_html(r.bank)}</div>`
+						: "";
+					const bsHint = Number(r.amount_bs || 0) > 0
+						? `<div class="text-muted small">${this.fmtBs(r.amount_bs)}${Number(r.exchange_rate || 0) > 0 ? ` · Tasa ${Number(r.exchange_rate).toFixed(2)}` : ""}</div>`
+						: "";
+					const captureTitle = `Capture — ${r.customer_name || ""} · ${r.note_name || ""} · ${r.method || ""} (${this.fmtMoney(r.amount, payCur)})`;
+					const captureCell = this.renderCaptureCell(r.screenshot_url, r.method, captureTitle);
 					return `
 						<tr>
 							<td><strong>${frappe.utils.escape_html(r.paid_date)}</strong></td>
 							<td>
 								<a href="/app/${docRoute}/${encodeURIComponent(r.note_name)}"><strong>${frappe.utils.escape_html(r.note_name)}</strong></a>
-								${r.payment_entry ? `<div class="text-muted small">${frappe.utils.escape_html(r.payment_entry)}</div>` : ""}
+								${peLink}
 							</td>
 							<td>
 								<div>${frappe.utils.escape_html(r.sale_date)}</div>
@@ -799,14 +938,85 @@ class CimaSalesMetrics {
 							<td><span class="cima-badge-pill ${originCls}">${frappe.utils.escape_html(r.origin_label)}</span></td>
 							<td>${frappe.utils.escape_html(r.customer_name)}</td>
 							<td>${frappe.utils.escape_html(r.seller_name)}${sharedBadge}</td>
-							<td><strong>${frappe.utils.escape_html(r.method)}</strong></td>
+							<td>
+								<strong>${frappe.utils.escape_html(r.method)}</strong>
+								${bankHint}
+							</td>
 							<td>${frappe.utils.escape_html(r.reference || "-")}</td>
-							<td class="text-right"><strong style="color:#15803d;">${this.fmtMoney(r.amount, payCur)}</strong></td>
+							<td>${captureCell}</td>
+							<td class="text-right">
+								<strong style="color:#15803d;">${this.fmtMoney(r.amount, payCur)}</strong>
+								${bsHint}
+							</td>
 						</tr>
 					`;
 				})
 				.join("")
 		);
+		tfoot.html(`
+			<tr>
+				<td colspan="9" class="text-right">TOTAL VISTA (${filtered.length} pagos${this.state.payment_method ? ` · ${frappe.utils.escape_html(this.state.payment_method)}` : ""}):</td>
+				<td class="text-right">
+					<strong style="color:#15803d;">${this.fmtMoney(sumFiltered, cur)}</strong>
+					${sumFilteredBs > 0 ? `<div class="text-muted small">${this.fmtBs(sumFilteredBs)}</div>` : ""}
+				</td>
+			</tr>
+		`);
+	}
+
+	exportCollectionsCsv() {
+		const allRows = (this.state.data && this.state.data.collections) || [];
+		const rows = this.getFilteredCollections(allRows);
+		if (!rows.length) {
+			frappe.msgprint("No hay pagos filtrados para exportar.");
+			return;
+		}
+		const headers = [
+			"Fecha Pago",
+			"Nota de Entrega",
+			"Asiento Pago",
+			"Fecha Venta Original",
+			"Origen",
+			"Cliente",
+			"Vendedor",
+			"Metodo de Pago",
+			"Banco",
+			"Referencia",
+			"Monto USD",
+			"Monto Bs",
+			"Tasa",
+			"Capture URL",
+		];
+		const lines = [headers.join(",")];
+		rows.forEach((r) => {
+			const cols = [
+				r.paid_date,
+				r.note_name,
+				r.payment_entry,
+				r.sale_date,
+				r.origin_label,
+				r.customer_name,
+				r.seller_name,
+				r.method,
+				r.bank,
+				r.reference,
+				r.amount,
+				r.amount_bs,
+				r.exchange_rate,
+				r.screenshot_url,
+			].map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`);
+			lines.push(cols.join(","));
+		});
+		const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement("a");
+		const methodSlug = this.state.payment_method ? `_${this.state.payment_method.toLowerCase().replace(/[^a-z0-9]+/g, "_")}` : "";
+		a.href = url;
+		a.download = `pagos_ingresados${methodSlug}_${this.state.from_date || "inicio"}_${this.state.to_date || "hoy"}.csv`;
+		document.body.appendChild(a);
+		a.click();
+		document.body.removeChild(a);
+		URL.revokeObjectURL(url);
 	}
 
 	exportByUserCsv() {

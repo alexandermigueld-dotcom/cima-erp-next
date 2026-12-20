@@ -126,6 +126,9 @@ class SalesMetricsServiceTests(unittest.TestCase):
         self.assertIn("cm-by-user-body", js_text)
         self.assertIn("cm-collections-body", js_text)
         self.assertIn("cm-kpi-cash-grid", js_text)
+        self.assertIn("data-filter-method", js_text)
+        self.assertIn("data-cima-capture-url", js_text)
+        self.assertIn("cm-payment-method-filter", js_text)
 
     def test_separated_metrics_zero_duplication_prior_period_and_pending(self) -> None:
         notes = [
@@ -375,6 +378,81 @@ class SalesMetricsServiceTests(unittest.TestCase):
         self.assertEqual(res["collections"][0]["method"], "Zelle")
         self.assertEqual(res["collections"][0]["sale_date"], "2026-10-15")
         self.assertEqual(res["collections"][0]["paid_date"], "2026-12-18")
+
+    def test_separated_metrics_exposes_capture_url_and_capture_counts_by_method(self) -> None:
+        notes = [
+            {
+                "name": "MAT-DN-2026-00200",
+                "docstatus": 1,
+                "posting_date": "2026-12-18",
+                "seller_user": "ana@cima.ve",
+                "seller_name": "Ana",
+                "customer": "CLI-PM",
+                "customer_name": "Cliente PM",
+                "grand_total": 100.0,
+                "ve_ne_estado": "Pagada",
+                "ve_ne_monto_total": 100.0,
+                "ve_ne_monto_pagado": 100.0,
+                "ve_ne_fecha_resolucion": "2026-12-18 14:00:00",
+                "ve_ne_metodo_pago": "Pago Móvil",
+                "ve_ne_banco_pago": "Banesco",
+                "ve_ne_comprobante_url": "/files/fallback_pm.jpg",
+                "ve_ne_historial_pagos": json.dumps([
+                    {
+                        "amount": 60.0,
+                        "amount_bs": 65000.0,
+                        "exchange_rate": 1083.33,
+                        "method": "Pago Móvil",
+                        "reference": "1111",
+                        "screenshot_url": "/files/pm_1.jpg",
+                        "paid_at": "2026-12-18 10:00:00",
+                    },
+                    {
+                        "amount": 40.0,
+                        "amount_bs": 43333.2,
+                        "exchange_rate": 1083.33,
+                        "method": "Pago Móvil",
+                        "reference": "2222",
+                        "screenshot_url": "",
+                        "paid_at": "2026-12-18 14:00:00",
+                    },
+                ]),
+                "currency": "USD",
+            },
+            {
+                "name": "MAT-DN-2026-00201",
+                "docstatus": 1,
+                "posting_date": "2026-12-18",
+                "seller_user": "ana@cima.ve",
+                "seller_name": "Ana",
+                "customer": "CLI-CASH",
+                "customer_name": "Cliente Efectivo",
+                "grand_total": 50.0,
+                "ve_ne_estado": "Pagada",
+                "ve_ne_monto_total": 50.0,
+                "ve_ne_monto_pagado": 50.0,
+                "ve_ne_fecha_resolucion": "2026-12-18 15:00:00",
+                "ve_ne_metodo_pago": "Efectivo USD",
+                "ve_ne_historial_pagos": json.dumps([
+                    {"amount": 50.0, "method": "Efectivo USD", "paid_at": "2026-12-18 15:00:00"}
+                ]),
+                "currency": "USD",
+            },
+        ]
+        res = compute_separated_sales_and_collections_metrics(
+            notes=notes, from_date="2026-12-14", to_date="2026-12-20"
+        )
+        pm_cols = [c for c in res["collections"] if c["method"] == "Pago Móvil"]
+        self.assertEqual(len(pm_cols), 2)
+        refs = {c["reference"]: c for c in pm_cols}
+        self.assertEqual(refs["1111"]["screenshot_url"], "/files/pm_1.jpg")
+        self.assertEqual(refs["2222"]["screenshot_url"], "/files/fallback_pm.jpg")
+        self.assertEqual(refs["1111"]["bank"], "Banesco")
+
+        by_pm = {m["method"]: m for m in res["by_payment_method"]}
+        self.assertEqual(by_pm["Pago Móvil"]["payment_count"], 2)
+        self.assertEqual(by_pm["Pago Móvil"]["with_capture_count"], 2)
+        self.assertEqual(by_pm["Efectivo USD"]["with_capture_count"], 0)
 
 
 if __name__ == "__main__":

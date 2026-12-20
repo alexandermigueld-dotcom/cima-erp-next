@@ -53,6 +53,8 @@ def get_sales_metrics(
     has_dn_user_res = dn_meta.has_field("ve_ne_usuario_resolucion")
     has_dn_metodo = dn_meta.has_field("ve_ne_metodo_pago")
     has_dn_ref = dn_meta.has_field("ve_ne_referencia_pago")
+    has_dn_banco = dn_meta.has_field("ve_ne_banco_pago")
+    has_dn_comprobante = dn_meta.has_field("ve_ne_comprobante_url")
     has_dn_factura = dn_meta.has_field("ve_ne_factura")
     has_dn_monto_total = dn_meta.has_field("ve_ne_monto_total")
     has_dn_monto_pagado = dn_meta.has_field("ve_ne_monto_pagado")
@@ -133,6 +135,8 @@ def get_sales_metrics(
         "dn.ve_ne_usuario_resolucion AS ve_ne_usuario_resolucion" if has_dn_user_res else "'' AS ve_ne_usuario_resolucion",
         "dn.ve_ne_metodo_pago AS ve_ne_metodo_pago" if has_dn_metodo else "'' AS ve_ne_metodo_pago",
         "dn.ve_ne_referencia_pago AS ve_ne_referencia_pago" if has_dn_ref else "'' AS ve_ne_referencia_pago",
+        "dn.ve_ne_banco_pago AS ve_ne_banco_pago" if has_dn_banco else "'' AS ve_ne_banco_pago",
+        "dn.ve_ne_comprobante_url AS ve_ne_comprobante_url" if has_dn_comprobante else "'' AS ve_ne_comprobante_url",
         "dn.ve_ne_factura AS ve_ne_factura" if has_dn_factura else "'' AS ve_ne_factura",
         "dn.ve_ne_monto_total AS ve_ne_monto_total" if has_dn_monto_total else "0 AS ve_ne_monto_total",
         "dn.ve_ne_monto_pagado AS ve_ne_monto_pagado" if has_dn_monto_pagado else "0 AS ve_ne_monto_pagado",
