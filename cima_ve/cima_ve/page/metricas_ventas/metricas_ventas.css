@@ -363,9 +363,87 @@
 	background: #e6f7f6 !important;
 }
 
+.cima-method-row {
+	cursor: pointer;
+	transition: background 0.12s ease;
+}
+
+.cima-method-row:hover {
+	background: var(--cima-surface-muted, #f4f8f8) !important;
+}
+
+.cima-method-row.active-method {
+	background: #dcfce7 !important;
+}
+
+.cima-capture-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 700;
+	background: #e0f2fe;
+	color: #0369a1;
+	border: 1px solid #bae6fd;
+	text-decoration: none !important;
+	white-space: nowrap;
+}
+
+.cima-capture-btn:hover {
+	background: #bae6fd;
+	color: #0c4a6e;
+}
+
+.cima-active-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 700;
+	background: #dcfce7;
+	color: #166534;
+	border: 1px solid #86efac;
+	cursor: pointer;
+}
+
+.cima-collections-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.cima-collections-tfoot td {
+	font-weight: 800;
+	background: var(--cima-surface-muted, #f8fafc);
+}
+
 [data-theme="dark"] .cima-user-row.active-seller,
 [data-theme-mode="dark"] .cima-user-row.active-seller {
 	background: rgba(0, 173, 164, 0.22) !important;
+}
+
+[data-theme="dark"] .cima-method-row.active-method,
+[data-theme-mode="dark"] .cima-method-row.active-method {
+	background: rgba(22, 163, 74, 0.24) !important;
+}
+
+[data-theme="dark"] .cima-capture-btn,
+[data-theme-mode="dark"] .cima-capture-btn {
+	background: rgba(14, 165, 233, 0.22);
+	color: #7dd3fc;
+	border-color: rgba(56, 189, 248, 0.35);
+}
+
+[data-theme="dark"] .cima-active-chip,
+[data-theme-mode="dark"] .cima-active-chip {
+	background: rgba(22, 163, 74, 0.22);
+	color: #86efac;
+	border-color: rgba(134, 239, 172, 0.35);
 }
 
 .cima-trend-bars {
