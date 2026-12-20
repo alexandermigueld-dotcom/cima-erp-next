@@ -192,3 +192,42 @@
 	transform: scale(1.25);
 	cursor: pointer;
 }
+
+.cima-rec-split-box {
+	margin-top: 5px;
+	padding: 5px 8px;
+	border-radius: 8px;
+	background: #eff6ff;
+	border: 1px solid #bfdbfe;
+	color: #1e3a8a;
+	font-size: 11px;
+	line-height: 1.4;
+}
+
+.cima-rec-split-badge {
+	display: inline-block;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: #1d4ed8;
+	color: #fff;
+	font-size: 10px;
+	font-weight: 800;
+	margin-right: 5px;
+}
+
+.cima-rec-split-part {
+	display: inline-block;
+	margin-right: 4px;
+}
+
+.cima-rec-split-part.is-current {
+	font-weight: 800;
+	text-decoration: underline;
+}
+
+[data-theme="dark"] .cima-rec-split-box,
+[data-theme-mode="dark"] .cima-rec-split-box {
+	background: rgba(37, 99, 235, 0.18);
+	border-color: rgba(96, 165, 250, 0.35);
+	color: #bfdbfe;
+}

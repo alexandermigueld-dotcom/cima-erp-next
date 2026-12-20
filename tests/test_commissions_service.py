@@ -286,6 +286,44 @@ class CommissionsServiceTests(unittest.TestCase):
         self.assertIn("A Tasa BCV", html_out)
         self.assertIn("$66.40", html_out)
 
+    def test_datetime_paid_date_on_to_date_is_included_in_commissions(self) -> None:
+        from datetime import datetime
+
+        notes = [
+            {
+                "name": "MAT-DN-2026-00138",
+                "docstatus": 1,
+                "ve_ne_estado": "Pagada",
+                "posting_date": "2026-12-16",
+                "ve_ne_fecha_resolucion": datetime(2026, 12, 20, 14, 20, 25),
+                "seller_user": "valeria0205sz@gmail.com",
+                "seller_name": "Daniela",
+                "customer_name": "Héctor",
+                "grand_total": 51.5,
+                "net_total": 51.5,
+                "commission_amount": 4.12,
+                "commission_option": "Detal 8%",
+                "ve_ne_metodo_pago": "Efectivo Bs",
+                "ve_ne_historial_pagos": json.dumps([
+                    {"amount": 20.0, "method": "Efectivo USD", "paid_at": "2026-12-20 14:19:04"},
+                    {"amount": 31.5, "method": "Efectivo Bs", "paid_at": "2026-12-20 14:20:25"},
+                ]),
+            }
+        ]
+        self.assertEqual(extract_note_paid_date(notes[0]), "2026-12-20")
+        res = classify_commission_notes(
+            notes,
+            settled_dn_names=set(),
+            from_date="2026-12-14",
+            to_date="2026-12-20",
+            include_prior_unsettled=True,
+        )
+        self.assertEqual(len(res["payable_by_seller"]), 1)
+        dan = res["payable_by_seller"][0]
+        self.assertEqual([n["delivery_note"] for n in dan["notes"]], ["MAT-DN-2026-00138"])
+        self.assertEqual(dan["notes"][0]["paid_date"], "2026-12-20")
+        self.assertEqual(dan["gross_commission_usd"], 4.12)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -423,6 +423,26 @@ class CimaConciliacionBancosPage {
 						const notesBadge = r.reconcile_notes
 							? `<div class="small text-muted mt-1">📝 ${frappe.utils.escape_html(r.reconcile_notes)}</div>`
 							: "";
+						let splitHtml = "";
+						if (r.is_split_payment && Array.isArray(r.split_payment_parts) && r.split_payment_parts.length > 1) {
+							const partsHtml = r.split_payment_parts
+								.map((p) => {
+									const pUsd = this.formatUsd(p.allocated_amount_usd);
+									const pBs =
+										String(p.currency_original || "").toUpperCase() === "VES" && Number(p.amount_original || 0) > 0
+											? ` (${this.formatBs(p.amount_original)})`
+											: "";
+									const label = `${pUsd}${pBs} en ${frappe.utils.escape_html(p.destination_bank || p.payment_method || "")}`;
+									return `<span class="cima-rec-split-part ${p.is_current ? "is-current" : ""}">${label}</span>`;
+								})
+								.join(" + ");
+							splitHtml = `
+								<div class="cima-rec-split-box" title="Esta factura se cobró dividida en ${r.split_parts_count} métodos de pago. Aquí solo se suma la parte de este banco/caja.">
+									<span class="cima-rec-split-badge">🔀 Pago mixto (${r.split_part_index}/${r.split_parts_count})</span>
+									<span>Total ${frappe.utils.escape_html(r.split_note_name || "")}: <strong>${this.formatUsd(r.split_note_total_usd)}</strong> → ${partsHtml}</span>
+								</div>
+							`;
+						}
 						const recMeta = isRec && r.reconciled_by
 							? `<div class="small text-success" style="font-size:10px;">${frappe.utils.escape_html(String(r.reconciled_at || "").slice(0, 10))}</div>`
 							: "";
@@ -451,6 +471,7 @@ class CimaConciliacionBancosPage {
 									<strong>${frappe.utils.escape_html(r.customer_name || r.customer || "")}</strong>
 									<div class="small text-muted">Vend: ${frappe.utils.escape_html(r.seller_name || r.seller_user || "—")}</div>
 									${r.delivery_notes_summary ? `<div class="small text-muted" style="font-size:11px;">Notas: ${frappe.utils.escape_html(r.delivery_notes_summary)}</div>` : ""}
+									${splitHtml}
 									${notesBadge}
 								</td>
 								<td>

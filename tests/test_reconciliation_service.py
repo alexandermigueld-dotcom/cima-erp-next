@@ -201,6 +201,80 @@ class TestReconciliationService(unittest.TestCase):
         self.assertIn("toggle_receipt_reconciled", rec_js)
         self.assertIn("download_reconciliation_pdf", rec_js)
         self.assertIn("download_reconciliation_csv", rec_js)
+        self.assertIn("is_split_payment", rec_js)
+
+    def test_split_payment_receipts_show_full_relationship_without_duplicating_totals(self) -> None:
+        receipts = [
+            {
+                "name": "ING-2026-00136",
+                "status": "Activo",
+                "destination_bank": "Efectivo USD",
+                "payment_method": "Efectivo USD",
+                "receipt_date": "2026-12-16",
+                "registered_at": "2026-12-20 14:19:04",
+                "amount_usd": 20.0,
+                "amount_original": 20.0,
+                "currency_original": "USD",
+                "customer_name": "Héctor",
+                "seller_name": "Daniela",
+                "delivery_notes_summary": "MAT-DN-2026-00138",
+                "allocations": [{"delivery_note": "MAT-DN-2026-00138", "allocated_amount_usd": 20.0}],
+            },
+            {
+                "name": "ING-2026-00137",
+                "status": "Activo",
+                "destination_bank": "Punto de Venta",
+                "payment_method": "Efectivo Bs",
+                "receipt_date": "2026-12-16",
+                "registered_at": "2026-12-20 14:20:25",
+                "amount_usd": 31.5,
+                "amount_original": 34650.0,
+                "currency_original": "VES",
+                "customer_name": "Héctor",
+                "seller_name": "Daniela",
+                "delivery_notes_summary": "MAT-DN-2026-00138",
+                "allocations": [{"delivery_note": "MAT-DN-2026-00138", "allocated_amount_usd": 31.5}],
+            },
+        ]
+
+        summary = summarize_reconciliation_receipts(receipts)
+        self.assertEqual(summary["totals"]["total_usd"], 51.5)
+        by_bank = {b["destination_bank"]: b for b in summary["by_bank"]}
+        self.assertEqual(by_bank["Efectivo USD"]["total_usd"], 20.0)
+        self.assertEqual(by_bank["Punto de Venta"]["total_usd"], 31.5)
+        self.assertEqual(by_bank["Punto de Venta"]["total_ves"], 34650.0)
+
+        rec_usd = by_bank["Efectivo USD"]["receipts"][0]
+        rec_pos = by_bank["Punto de Venta"]["receipts"][0]
+        self.assertTrue(rec_usd["is_split_payment"])
+        self.assertTrue(rec_pos["is_split_payment"])
+        self.assertEqual(rec_usd["split_part_index"], 1)
+        self.assertEqual(rec_pos["split_part_index"], 2)
+        self.assertEqual(rec_usd["split_parts_count"], 2)
+        self.assertEqual(rec_usd["split_note_total_usd"], 51.5)
+        self.assertIn("$20.00 Efectivo USD", rec_usd["split_payment_summary"])
+        self.assertIn("$31.50 (Bs. 34,650.00) Punto de Venta", rec_usd["split_payment_summary"])
+
+        # Confirmar también que en PDF y CSV aparece el desglose de pago mixto
+        pdf_html = build_reconciliation_pdf_html(summary, date_from="2026-12-14", date_to="2026-12-20")
+        self.assertIn("Pago mixto MAT-DN-2026-00138", pdf_html)
+        csv_text = build_reconciliation_csv(summary["receipts"])
+        self.assertIn("Desglose Pago Mixto", csv_text)
+        self.assertIn("Pago mixto MAT-DN-2026-00138", csv_text)
+
+        # Confirmar que incluso filtrando solo Efectivo USD, pasando sibling_allocations_by_dn conserva el desglose completo
+        sib_map = {
+            "MAT-DN-2026-00138": [
+                {"receipt": "ING-2026-00136", "destination_bank": "Efectivo USD", "allocated_amount_usd": 20.0, "currency_original": "USD", "amount_original": 20.0, "receipt_date": "2026-12-16", "registered_at": "2026-12-20 14:19:04"},
+                {"receipt": "ING-2026-00137", "destination_bank": "Punto de Venta", "allocated_amount_usd": 31.5, "currency_original": "VES", "amount_original": 34650.0, "receipt_date": "2026-12-16", "registered_at": "2026-12-20 14:20:25"},
+            ]
+        }
+        filtered_summary = summarize_reconciliation_receipts([receipts[0]], sibling_allocations_by_dn=sib_map)
+        self.assertEqual(filtered_summary["totals"]["total_usd"], 20.0)
+        only_rec = filtered_summary["receipts"][0]
+        self.assertTrue(only_rec["is_split_payment"])
+        self.assertEqual(only_rec["split_parts_count"], 2)
+        self.assertIn("Punto de Venta", only_rec["split_payment_summary"])
 
 
 if __name__ == "__main__":

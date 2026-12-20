@@ -2535,6 +2535,85 @@ def cancel_delivery_note(delivery_note: str, reason: str = "") -> dict:
     }
 
 
+def _cancel_linked_payment_receipts(
+    delivery_note: str,
+    cancelled_payment_entries: list[str] | None = None,
+    reason: str = "",
+) -> list[str]:
+    """Anula (o ajusta si era multi-nota) los Cima Payment Receipt activos vinculados a una Nota/Pago revertido
+    para evitar registros fantasma en Conciliación Bancaria."""
+    import frappe
+
+    db = getattr(frappe, "db", None)
+    if (
+        db is None
+        or not hasattr(db, "table_exists")
+        or not db.table_exists("Cima Payment Receipt")
+        or not db.table_exists("Cima Payment Receipt Allocation")
+    ):
+        return []
+
+    pe_set = {str(p or "").strip() for p in (cancelled_payment_entries or []) if str(p or "").strip()}
+    params: dict = {"dn": delivery_note}
+    where_parts = ["a.delivery_note = %(dn)s"]
+    if pe_set:
+        where_parts.append("a.payment_entry IN %(pes)s")
+        params["pes"] = tuple(sorted(pe_set))
+
+    parent_rows = frappe.db.sql(
+        f"""
+        SELECT DISTINCT a.parent
+        FROM `tabCima Payment Receipt Allocation` a
+        INNER JOIN `tabCima Payment Receipt` p ON p.name = a.parent
+        WHERE p.status = 'Activo' AND ({' OR '.join(where_parts)})
+        """,
+        params,
+        as_dict=True,
+    ) or []
+
+    affected: list[str] = []
+    note_msg = (reason or f"Anulado automáticamente al revertir/deshacer pago de {delivery_note}").strip()
+    for pr in parent_rows:
+        rec_name = pr.get("parent")
+        if not rec_name:
+            continue
+        rec = frappe.get_doc("Cima Payment Receipt", rec_name)
+        if (rec.status or "") != "Activo":
+            continue
+        remaining_allocs = [
+            a for a in (rec.allocations or [])
+            if str(a.delivery_note or "").strip() != delivery_note
+            and (not pe_set or str(a.payment_entry or "").strip() not in pe_set)
+        ]
+        prev_notes = (rec.reconcile_notes or "").strip()
+        merged_notes = f"{prev_notes} | {note_msg}" if prev_notes else note_msg
+        if not remaining_allocs:
+            frappe.db.set_value(
+                "Cima Payment Receipt",
+                rec.name,
+                {"status": "Anulado", "reconcile_notes": merged_notes[:500]},
+            )
+            affected.append(rec.name)
+        else:
+            # Recibo multi-nota: conservar solo las notas no revertidas y recalcular monto USD
+            new_usd = round(sum(float(a.allocated_amount_usd or 0.0) for a in remaining_allocs), 2)
+            new_summary = ", ".join(str(a.delivery_note or "").strip() for a in remaining_allocs if a.delivery_note)
+            rec.allocations = remaining_allocs
+            rec.amount_usd = new_usd
+            if (rec.currency_original or "").upper() == "USD":
+                rec.amount_original = new_usd
+            elif float(rec.exchange_rate or 0.0) > 0:
+                rec.amount_original = round(new_usd * float(rec.exchange_rate), 2)
+            rec.delivery_notes_summary = new_summary
+            rec.reconcile_notes = merged_notes[:500]
+            if new_usd <= 0.009:
+                rec.status = "Anulado"
+            rec.flags.ignore_permissions = True
+            rec.save(ignore_permissions=True)
+            affected.append(rec.name)
+    return affected
+
+
 @whitelist()
 def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
     """Revierte una Nota de Entrega (pendiente, pago parcial o pagada), cancelando pagos/factura y devolviendo inventario."""
@@ -2608,6 +2687,11 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
     dn.flags.ignore_permissions = True
     dn.cancel()
     cancelled_parts_se = _cancel_linked_service_parts_stock_entry(dn)
+    cancelled_receipts = _cancel_linked_payment_receipts(
+        dn.name,
+        reverted_payment_entries,
+        reason=f"Anulado al revertir nota {dn.name}: {clean_reason}",
+    )
     dn.db_set("ve_ne_estado", "Cancelada")
     dn.db_set("ve_ne_fecha_resolucion", resolved_at)
     dn.db_set("ve_ne_usuario_resolucion", resolved_by)
@@ -2626,6 +2710,8 @@ def revert_delivery_note(delivery_note: str, reason: str = "") -> dict:
         extra_parts.append(f"Pagos revertidos: {', '.join(reverted_payment_entries)}")
     if cancelled_parts_se:
         extra_parts.append(f"Salida de repuestos cancelada: {cancelled_parts_se}")
+    if cancelled_receipts:
+        extra_parts.append(f"Ingresos conciliación anulados: {', '.join(cancelled_receipts)}")
     extra_txt = f" ({'; '.join(extra_parts)})" if extra_parts else ""
 
     dn.add_comment(
@@ -2720,6 +2806,12 @@ def undo_delivery_note_payment(delivery_note: str, reason: str = "") -> dict:
         si.cancel()
         cancelled_invoice = si.name
 
+    cancelled_receipts = _cancel_linked_payment_receipts(
+        delivery_note,
+        cancelled_payment_entries,
+        reason=f"Anulado al deshacer pago de {delivery_note}: {clean_reason}",
+    )
+
     dn = frappe.get_doc("Delivery Note", delivery_note)
     base_total = round(float(getattr(dn, "grand_total", 0) or 0.0), 2)
     dn.db_set("ve_ne_estado", "Pendiente")
@@ -2747,6 +2839,8 @@ def undo_delivery_note_payment(delivery_note: str, reason: str = "") -> dict:
         extra_parts.append(f"Factura anulada: {cancelled_invoice}")
     if cancelled_payment_entries:
         extra_parts.append(f"Pagos anulados: {', '.join(cancelled_payment_entries)}")
+    if cancelled_receipts:
+        extra_parts.append(f"Ingresos conciliación anulados: {', '.join(cancelled_receipts)}")
     extra_txt = f" ({'; '.join(extra_parts)})" if extra_parts else ""
     dn.flags.ignore_permissions = True
     dn.add_comment(
