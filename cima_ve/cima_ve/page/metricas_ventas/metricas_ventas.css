@@ -108,11 +108,48 @@
 	color: #fff;
 }
 
+.cima-kpi-section {
+	margin-bottom: 14px;
+}
+
+.cima-kpi-section-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+	padding: 0 2px;
+}
+
+.cima-kpi-section-title {
+	font-size: 13px;
+	font-weight: 800;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.cima-kpi-section-title.is-sales {
+	color: var(--cima-teal-deep, #0f766e);
+}
+
+.cima-kpi-section-title.is-cash {
+	color: #15803d;
+}
+
+.cima-kpi-section-sub {
+	font-size: 12px;
+	color: var(--cima-text-muted, #64748b);
+}
+
 .cima-kpi-grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
 	gap: 12px;
-	margin-bottom: 18px;
+	margin-bottom: 4px;
 }
 
 .cima-kpi-card {
@@ -122,6 +159,122 @@
 	border-radius: 12px;
 	padding: 14px 16px;
 	box-shadow: 0 2px 8px rgba(28, 37, 50, 0.04);
+}
+
+.cima-kpi-card.is-cash {
+	border-left-color: #16a34a;
+}
+
+.cima-kpi-card.is-prior {
+	border-left-color: #d97706;
+}
+
+.cima-kpi-card.is-pending {
+	border-left-color: #ea580c;
+}
+
+.cima-reconcile-banner {
+	background: #f0fdfa;
+	border: 1px solid #99f6e4;
+	color: #115e59;
+	border-radius: 12px;
+	padding: 10px 14px;
+	font-size: 12.5px;
+	line-height: 1.45;
+	margin-bottom: 16px;
+}
+
+[data-theme="dark"] .cima-reconcile-banner,
+[data-theme-mode="dark"] .cima-reconcile-banner {
+	background: rgba(0, 173, 164, 0.14);
+	border-color: rgba(94, 234, 212, 0.28);
+	color: #ccfbf1;
+}
+
+[data-theme="dark"] .cima-kpi-section-title.is-sales,
+[data-theme-mode="dark"] .cima-kpi-section-title.is-sales {
+	color: #5eead4;
+}
+
+[data-theme="dark"] .cima-kpi-section-title.is-cash,
+[data-theme-mode="dark"] .cima-kpi-section-title.is-cash {
+	color: #86efac;
+}
+
+.cima-trend-pair {
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	gap: 3px;
+	width: 100%;
+	height: 126px;
+}
+
+.cima-trend-bar-sales {
+	width: 44%;
+	max-width: 16px;
+	background: linear-gradient(180deg, #00ada4 0%, #0f766e 100%);
+	border-radius: 4px 4px 0 0;
+	min-height: 2px;
+}
+
+.cima-trend-bar-cash {
+	width: 44%;
+	max-width: 16px;
+	background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+	border-radius: 4px 4px 0 0;
+	min-height: 2px;
+}
+
+.cima-trend-legend {
+	display: flex;
+	gap: 14px;
+	font-size: 11.5px;
+	color: var(--cima-text-muted, #64748b);
+	align-items: center;
+}
+
+.cima-legend-dot {
+	display: inline-block;
+	width: 10px;
+	height: 10px;
+	border-radius: 3px;
+	margin-right: 4px;
+	vertical-align: -1px;
+}
+
+.cima-pill-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.cima-pill-tab {
+	border: 1px solid var(--cima-border, #cbd5e1);
+	background: var(--cima-surface-muted, #f8fafc);
+	color: var(--cima-text, #334155);
+	border-radius: 999px;
+	padding: 4px 11px;
+	font-size: 11.5px;
+	font-weight: 700;
+	cursor: pointer;
+}
+
+.cima-pill-tab.active {
+	background: var(--cima-dark, #1c2532);
+	border-color: var(--cima-dark, #1c2532);
+	color: #fff;
+}
+
+.cima-badge-danger {
+	background: #fee2e2;
+	color: #991b1b;
+}
+
+[data-theme="dark"] .cima-badge-danger,
+[data-theme-mode="dark"] .cima-badge-danger {
+	background: rgba(239, 68, 68, 0.22);
+	color: #fca5a5;
 }
 
 .cima-kpi-label {

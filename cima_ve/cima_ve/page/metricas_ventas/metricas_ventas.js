@@ -23,6 +23,7 @@ class CimaSalesMetrics {
 			user: "",
 			sales_channel: "",
 			company: "",
+			collection_filter: "all",
 			data: null,
 		};
 
@@ -38,8 +39,8 @@ class CimaSalesMetrics {
 					<div class="cima-hero-brand">
 						<img src="/assets/cima_ve/images/cima-logo-blanco.png" alt="CIMA" class="cima-hero-logo" onerror="this.style.display='none'" />
 						<div>
-							<h2>Métricas de Ventas — Total y por Usuario</h2>
-							<p>Resumen ejecutivo, ranking de vendedores, canales de venta, facturación fiscal e historial.</p>
+							<h2>Métricas de Ventas e Ingresos — Total y por Vendedor</h2>
+							<p>Separación exacta sin duplicidad entre <strong>Facturación emitida</strong> (fecha de venta) y <strong>Dinero ingresado</strong> (fecha real de pago).</p>
 						</div>
 					</div>
 					<div class="cima-metrics-actions">
@@ -94,32 +95,47 @@ class CimaSalesMetrics {
 					</div>
 				</div>
 
-				<div id="cm-kpi-grid" class="cima-kpi-grid"></div>
+				<div class="cima-kpi-section">
+					<div class="cima-kpi-section-header">
+						<div class="cima-kpi-section-title is-sales">📦 Ventas Emitidas en el Período (Facturación por Fecha de Venta)</div>
+						<div class="cima-kpi-section-sub">Solo notas emitidas dentro del rango seleccionado — estén pagadas, parciales o pendientes</div>
+					</div>
+					<div id="cm-kpi-sales-grid" class="cima-kpi-grid"></div>
+				</div>
+
+				<div class="cima-kpi-section">
+					<div class="cima-kpi-section-header">
+						<div class="cima-kpi-section-title is-cash">💵 Dinero Ingresado en el Período (Cobranza Real por Fecha de Pago)</div>
+						<div class="cima-kpi-section-sub">Todo el dinero que entró a caja/banco en este rango, separando ventas del período vs. cartera anterior</div>
+					</div>
+					<div id="cm-kpi-cash-grid" class="cima-kpi-grid"></div>
+				</div>
+
+				<div class="cima-reconcile-banner" id="cm-reconcile-banner"></div>
 
 				<div class="cima-metrics-card">
 					<div class="cima-metrics-card-header">
-						<div class="cima-metrics-card-title">Ventas Desglosadas por Usuario Vendedor</div>
-						<div class="text-muted small" id="cm-user-hint">Haz clic en un vendedor para filtrar sus facturas y métricas</div>
+						<div class="cima-metrics-card-title">Desglose por Vendedor — Vendido vs. Ingresado</div>
+						<div class="text-muted small" id="cm-user-hint">Haz clic en un vendedor para filtrar sus ventas e ingresos (ventas compartidas se reparten según %)</div>
 					</div>
 					<div class="table-responsive">
 						<table class="table table-bordered table-hover">
 							<thead>
 								<tr>
 									<th>Vendedor (Usuario)</th>
-									<th class="text-right">Facturas</th>
-									<th class="text-right">Ítems</th>
-									<th class="text-right">Clientes</th>
-									<th class="text-right">Total Vendido</th>
+									<th class="text-right">Notas Emitidas</th>
+									<th class="text-right">Vendido (Período)</th>
 									<th>Participación</th>
+									<th class="text-right">Cobrado (Estas Ventas)</th>
+									<th class="text-right">Pendiente (Estas Ventas)</th>
+									<th class="text-right">💵 Ingresado Total</th>
+									<th class="text-right">Ingr. Mismo Período</th>
+									<th class="text-right">Ingr. Cartera Ant.</th>
 									<th class="text-right">Ticket Prom.</th>
-									<th class="text-right">Cobrado</th>
-									<th class="text-right">Por Cobrar</th>
-									<th class="text-right">Timbradas</th>
-									<th class="text-right">Cashea</th>
 								</tr>
 							</thead>
 							<tbody id="cm-by-user-body">
-								<tr><td colspan="11" class="text-center text-muted">Cargando métricas...</td></tr>
+								<tr><td colspan="10" class="text-center text-muted">Cargando métricas...</td></tr>
 							</tbody>
 						</table>
 					</div>
@@ -128,28 +144,33 @@ class CimaSalesMetrics {
 				<div class="cima-metrics-grid-2">
 					<div class="cima-metrics-card">
 						<div class="cima-metrics-card-header">
-							<div class="cima-metrics-card-title">Tendencia Diaria de Ventas</div>
+							<div class="cima-metrics-card-title">Tendencia Diaria: Vendido vs. Ingresado</div>
+							<div class="cima-trend-legend">
+								<span><span class="cima-legend-dot" style="background:#00ada4;"></span>Vendido</span>
+								<span><span class="cima-legend-dot" style="background:#16a34a;"></span>Ingresado</span>
+							</div>
 						</div>
 						<div id="cm-daily-trend"></div>
 					</div>
 					<div class="cima-metrics-card">
 						<div class="cima-metrics-card-header">
-							<div class="cima-metrics-card-title">Ventas por Canal</div>
+							<div class="cima-metrics-card-title">Ingresos por Método de Pago</div>
+							<div class="text-muted small">Conciliación de caja y bancos</div>
 						</div>
-						<div id="cm-by-channel"></div>
+						<div id="cm-by-payment-method"></div>
 					</div>
 				</div>
 
 				<div class="cima-metrics-grid-2">
 					<div class="cima-metrics-card">
 						<div class="cima-metrics-card-header">
-							<div class="cima-metrics-card-title">Top 10 Productos Vendidos</div>
+							<div class="cima-metrics-card-title">Ventas Emitidas por Canal</div>
 						</div>
-						<div id="cm-top-items"></div>
+						<div id="cm-by-channel"></div>
 					</div>
 					<div class="cima-metrics-card">
 						<div class="cima-metrics-card-header">
-							<div class="cima-metrics-card-title">Top 10 Clientes</div>
+							<div class="cima-metrics-card-title">Top 10 Clientes (Ventas del Período)</div>
 						</div>
 						<div id="cm-top-customers"></div>
 					</div>
@@ -157,26 +178,69 @@ class CimaSalesMetrics {
 
 				<div class="cima-metrics-card">
 					<div class="cima-metrics-card-header">
-						<div class="cima-metrics-card-title">Detalle de Facturas Emitidas</div>
+						<div class="cima-metrics-card-title">Top 10 Productos Vendidos en el Período</div>
+					</div>
+					<div id="cm-top-items"></div>
+				</div>
+
+				<div class="cima-metrics-card">
+					<div class="cima-metrics-card-header">
+						<div>
+							<div class="cima-metrics-card-title">📦 Detalle de Ventas Emitidas en el Período</div>
+							<div class="text-muted small">Filtrado estrictamente por fecha de emisión — no incluye pagos de facturas de meses o semanas anteriores</div>
+						</div>
 						<div class="text-muted small" id="cm-invoices-count"></div>
 					</div>
 					<div class="table-responsive">
 						<table class="table table-bordered table-hover">
 							<thead>
 								<tr>
-									<th>Factura</th>
-									<th>Fecha</th>
+									<th>Nota / Doc.</th>
+									<th>Fecha Emisión</th>
 									<th>Vendedor</th>
 									<th>Cliente</th>
 									<th>Canal</th>
-									<th>Estado Fiscal</th>
-									<th>N° Control</th>
-									<th>Cashea</th>
-									<th class="text-right">Total</th>
+									<th>Estado Pago</th>
+									<th class="text-right">Total Vendido</th>
+									<th class="text-right">Cobrado</th>
 									<th class="text-right">Pendiente</th>
+									<th>Factura / Fiscal</th>
 								</tr>
 							</thead>
 							<tbody id="cm-invoices-body"></tbody>
+						</table>
+					</div>
+				</div>
+
+				<div class="cima-metrics-card">
+					<div class="cima-metrics-card-header">
+						<div>
+							<div class="cima-metrics-card-title">💵 Detalle de Ingresos / Pagos Registrados en el Período</div>
+							<div class="text-muted small">Filtrado estrictamente por fecha real en que entró el pago — distingue ventas del mismo período vs. cobranza de cartera anterior</div>
+						</div>
+						<div class="cima-pill-tabs" id="cm-collection-tabs">
+							<button type="button" class="cima-pill-tab active" data-col-filter="all">Todos</button>
+							<button type="button" class="cima-pill-tab" data-col-filter="same_period">Mismo período</button>
+							<button type="button" class="cima-pill-tab" data-col-filter="prior_period">Cartera anterior</button>
+						</div>
+					</div>
+					<div class="text-muted small mb-2" id="cm-collections-count"></div>
+					<div class="table-responsive">
+						<table class="table table-bordered table-hover">
+							<thead>
+								<tr>
+									<th>Fecha Pago</th>
+									<th>Nota de Entrega</th>
+									<th>Fecha Venta Orig.</th>
+									<th>Origen</th>
+									<th>Cliente</th>
+									<th>Vendedor</th>
+									<th>Método de Pago</th>
+									<th>Referencia</th>
+									<th class="text-right">Monto Ingresado</th>
+								</tr>
+							</thead>
+							<tbody id="cm-collections-body"></tbody>
 						</table>
 					</div>
 				</div>
@@ -258,6 +322,16 @@ class CimaSalesMetrics {
 			root.find("#cm-user-filter").val(this.state.user);
 			this.loadMetrics();
 		});
+
+		root.on("click", "[data-col-filter]", (e) => {
+			const filterVal = $(e.currentTarget).attr("data-col-filter") || "all";
+			this.state.collection_filter = filterVal;
+			root.find("[data-col-filter]").removeClass("active");
+			$(e.currentTarget).addClass("active");
+			const data = this.state.data || {};
+			const cur = (data.summary && data.summary.currency) || "USD";
+			this.renderCollections(data.collections || [], cur);
+		});
 	}
 
 	fmtMoney(amount, currency = "USD") {
@@ -319,70 +393,111 @@ class CimaSalesMetrics {
 	renderAll() {
 		const data = this.state.data || {};
 		const s = data.summary || {};
-		const cur = s.currency || "USD";
+		const cs = data.collections_summary || {};
+		const cur = s.currency || cs.currency || "USD";
 
-		this.renderKpis(s, cur);
+		this.renderKpis(s, cs, cur);
 		this.renderByUser(data.by_user || [], cur);
 		this.renderDailyTrend(data.daily_trend || [], cur);
+		this.renderByPaymentMethod(data.by_payment_method || [], cur);
 		this.renderByChannel(data.by_channel || [], cur);
-		this.renderTopItems(data.top_items || [], cur);
 		this.renderTopCustomers(data.top_customers || [], cur);
+		this.renderTopItems(data.top_items || [], cur);
 		this.renderInvoices(data.invoices || [], cur);
+		this.renderCollections(data.collections || [], cur);
 	}
 
-	renderKpis(s, cur) {
-		const cards = [
+	renderKpis(s, cs, cur) {
+		const salesCards = [
 			{
-				label: "Total Vendido",
+				cls: "",
+				label: "Total Vendido (Período)",
 				value: this.fmtMoney(s.total_sales, cur),
-				sub: `Neto: ${this.fmtMoney(s.net_sales, cur)} · IVA/Imp: ${this.fmtMoney(s.tax_total, cur)}`,
+				sub: `${s.invoice_count || 0} notas emitidas · Ticket prom.: ${this.fmtMoney(s.avg_ticket, cur)}`,
 			},
 			{
-				label: "Facturas Emitidas",
-				value: `${s.invoice_count || 0}`,
-				sub: `Ticket promedio: ${this.fmtMoney(s.avg_ticket, cur)}`,
-			},
-			{
-				label: "Vendedores Activos",
-				value: `${s.unique_sellers || 0}`,
-				sub: `Clientes atendidos: ${s.unique_customers || 0} · Ítems: ${Number(s.total_qty || 0)}`,
-			},
-			{
-				label: "Cobrado vs Por Cobrar",
+				cls: "is-cash",
+				label: "Cobrado de Estas Ventas",
 				value: this.fmtMoney(s.paid_amount, cur),
-				sub: `Por cobrar: ${this.fmtMoney(s.outstanding_amount, cur)}`,
+				sub: `${s.paid_notes_count || 0} pagadas · ${s.partial_notes_count || 0} pago parcial`,
 			},
 			{
-				label: "Facturación Fiscal & IGTF",
-				value: `${s.fiscal_stamped_count || 0} timbradas`,
-				sub: `IGTF (3%): ${this.fmtMoney(s.igtf_total, cur)}`,
+				cls: "is-pending",
+				label: "Por Cobrar de Estas Ventas",
+				value: this.fmtMoney(s.outstanding_amount, cur),
+				sub: `${(s.pending_notes_count || 0) + (s.partial_notes_count || 0)} notas con saldo pendiente`,
 			},
 			{
-				label: "Ventas con Cashea",
-				value: this.fmtMoney(s.cashea_total, cur),
-				sub: `${s.cashea_count || 0} órdenes Cashea`,
+				cls: "",
+				label: "Actividad del Período",
+				value: `${s.unique_sellers || 0} vendedores`,
+				sub: `${s.unique_customers || 0} clientes · ${Number(s.total_qty || 0)} ítems · ${s.cashea_count || 0} Cashea`,
 			},
 		];
 
-		this.wrapper.find("#cm-kpi-grid").html(
-			cards
-				.map(
-					(c) => `
-						<div class="cima-kpi-card">
-							<div class="cima-kpi-label">${c.label}</div>
-							<div class="cima-kpi-value">${c.value}</div>
-							<div class="cima-kpi-sub">${c.sub}</div>
-						</div>
-					`
-				)
-				.join("")
-		);
+		const cashCards = [
+			{
+				cls: "is-cash",
+				label: "Total Ingresado a Caja/Banco",
+				value: this.fmtMoney(cs.total_collected, cur),
+				sub: `${cs.payment_count || 0} pagos registrados en ${cs.notes_collected_count || 0} notas`,
+			},
+			{
+				cls: "is-cash",
+				label: "Ingresos de Ventas del Período",
+				value: this.fmtMoney(cs.collected_same_period, cur),
+				sub: `${cs.same_period_payment_count || 0} pagos de ventas emitidas en este rango`,
+			},
+			{
+				cls: "is-prior",
+				label: "Cobranza de Cartera Anterior",
+				value: this.fmtMoney(cs.collected_prior_period, cur),
+				sub: `${cs.prior_period_payment_count || 0} pagos de notas emitidas antes del período`,
+			},
+			{
+				cls: "",
+				label: "Facturación Fiscal & Cashea",
+				value: `${s.fiscal_stamped_count || 0} timbradas`,
+				sub: `Cashea: ${this.fmtMoney(s.cashea_total, cur)} · IGTF: ${this.fmtMoney(s.igtf_total, cur)}`,
+			},
+		];
+
+		const renderGrid = (selector, cards) => {
+			this.wrapper.find(selector).html(
+				cards
+					.map(
+						(c) => `
+							<div class="cima-kpi-card ${c.cls}">
+								<div class="cima-kpi-label">${c.label}</div>
+								<div class="cima-kpi-value">${c.value}</div>
+								<div class="cima-kpi-sub">${c.sub}</div>
+							</div>
+						`
+					)
+					.join("")
+			);
+		};
+
+		renderGrid("#cm-kpi-sales-grid", salesCards);
+		renderGrid("#cm-kpi-cash-grid", cashCards);
+
+		const bannerHtml = `
+			<strong>Conciliación exacta (sin duplicidad):</strong>
+			Vendido en período (<strong>${this.fmtMoney(s.total_sales, cur)}</strong>) =
+			Cobrado de estas ventas (<strong>${this.fmtMoney(s.paid_amount, cur)}</strong>) +
+			Pendiente de estas ventas (<strong>${this.fmtMoney(s.outstanding_amount, cur)}</strong>).
+			&nbsp;|&nbsp;
+			Ingresado a caja en período (<strong>${this.fmtMoney(cs.total_collected, cur)}</strong>) =
+			Mismo período (<strong>${this.fmtMoney(cs.collected_same_period, cur)}</strong>) +
+			Cartera anterior (<strong>${this.fmtMoney(cs.collected_prior_period, cur)}</strong>).
+		`;
+		this.wrapper.find("#cm-reconcile-banner").html(bannerHtml);
 	}
 
 	renderByUser(rows, cur) {
 		const tbody = this.wrapper.find("#cm-by-user-body");
 		if (!rows.length) {
-			tbody.html(`<tr><td colspan="11" class="text-center text-muted">No hay facturas confirmadas para los filtros seleccionados.</td></tr>`);
+			tbody.html(`<tr><td colspan="10" class="text-center text-muted">No hay ventas ni ingresos registrados para los filtros seleccionados.</td></tr>`);
 			return;
 		}
 		tbody.html(
@@ -397,18 +512,17 @@ class CimaSalesMetrics {
 								<div class="text-muted small">${frappe.utils.escape_html(r.user)}</div>
 							</td>
 							<td class="text-right"><strong>${r.invoice_count}</strong></td>
-							<td class="text-right">${Number(r.total_qty || 0)}</td>
-							<td class="text-right">${r.unique_customers}</td>
 							<td class="text-right"><strong>${this.fmtMoney(r.total_sales, cur)}</strong></td>
 							<td>
 								<div class="cima-share-bar-wrap"><div class="cima-share-bar-fill" style="width: ${pct}%;"></div></div>
 								<span>${pct.toFixed(1)}%</span>
 							</td>
-							<td class="text-right">${this.fmtMoney(r.avg_ticket, cur)}</td>
 							<td class="text-right">${this.fmtMoney(r.paid_amount, cur)}</td>
 							<td class="text-right">${this.fmtMoney(r.outstanding_amount, cur)}</td>
-							<td class="text-right">${r.fiscal_stamped_count}</td>
-							<td class="text-right">${r.cashea_count} (${this.fmtMoney(r.cashea_total, cur)})</td>
+							<td class="text-right"><strong style="color:#15803d;">${this.fmtMoney(r.collected_total, cur)}</strong></td>
+							<td class="text-right">${this.fmtMoney(r.collected_same_period, cur)}</td>
+							<td class="text-right">${this.fmtMoney(r.collected_prior_period, cur)}</td>
+							<td class="text-right">${this.fmtMoney(r.avg_ticket, cur)}</td>
 						</tr>
 					`;
 				})
@@ -422,22 +536,67 @@ class CimaSalesMetrics {
 			container.html(`<div class="text-muted text-center p-4">Sin datos de tendencia en el período.</div>`);
 			return;
 		}
-		const maxVal = Math.max(...rows.map((r) => Number(r.total_sales || 0)), 1);
+		const maxVal = Math.max(
+			...rows.map((r) => Math.max(Number(r.total_sales || 0), Number(r.total_collected || 0))),
+			1
+		);
 		const barsHtml = rows
 			.slice(-24)
 			.map((r) => {
-				const h = Math.max(Math.round((Number(r.total_sales || 0) / maxVal) * 120), 4);
+				const hSales = Number(r.total_sales || 0) > 0 ? Math.max(Math.round((Number(r.total_sales || 0) / maxVal) * 116), 4) : 2;
+				const hCash = Number(r.total_collected || 0) > 0 ? Math.max(Math.round((Number(r.total_collected || 0) / maxVal) * 116), 4) : 2;
 				const label = (r.date || "").slice(5);
-				const title = `${r.date}: ${this.fmtMoney(r.total_sales, cur)} (${r.invoice_count} facturas)`;
+				const title = `${r.date} — Vendido: ${this.fmtMoney(r.total_sales, cur)} (${r.invoice_count} notas) | Ingresado: ${this.fmtMoney(r.total_collected, cur)} (${r.payment_count} pagos: ${this.fmtMoney(r.collected_same_period, cur)} período + ${this.fmtMoney(r.collected_prior_period, cur)} cartera ant.)`;
 				return `
 					<div class="cima-trend-col" title="${frappe.utils.escape_html(title)}">
-						<div class="cima-trend-bar" style="height: ${h}px;"></div>
+						<div class="cima-trend-pair">
+							<div class="cima-trend-bar-sales" style="height: ${hSales}px; opacity: ${Number(r.total_sales || 0) > 0 ? 1 : 0.2};"></div>
+							<div class="cima-trend-bar-cash" style="height: ${hCash}px; opacity: ${Number(r.total_collected || 0) > 0 ? 1 : 0.2};"></div>
+						</div>
 						<div class="cima-trend-date">${frappe.utils.escape_html(label)}</div>
 					</div>
 				`;
 			})
 			.join("");
 		container.html(`<div class="cima-trend-bars">${barsHtml}</div>`);
+	}
+
+	renderByPaymentMethod(rows, cur) {
+		const container = this.wrapper.find("#cm-by-payment-method");
+		if (!rows.length) {
+			container.html(`<div class="text-muted text-center p-4">Sin ingresos registrados en el período.</div>`);
+			return;
+		}
+		container.html(`
+			<table class="table table-sm table-bordered mb-0">
+				<thead>
+					<tr>
+						<th>Método de Pago</th>
+						<th class="text-right">Pagos</th>
+						<th class="text-right">Ingresado</th>
+						<th>%</th>
+					</tr>
+				</thead>
+				<tbody>
+					${rows
+						.map((r) => {
+							const pct = Math.min(Math.max(Number(r.share_pct || 0), 0), 100);
+							return `
+								<tr>
+									<td><strong>${frappe.utils.escape_html(r.method)}</strong></td>
+									<td class="text-right">${r.payment_count}</td>
+									<td class="text-right"><strong>${this.fmtMoney(r.total_collected, cur)}</strong></td>
+									<td>
+										<div class="cima-share-bar-wrap" style="width: 65px;"><div class="cima-share-bar-fill" style="width: ${pct}%;"></div></div>
+										${pct.toFixed(1)}%
+									</td>
+								</tr>
+							`;
+						})
+						.join("")}
+				</tbody>
+			</table>
+		`);
 	}
 
 	renderByChannel(rows, cur) {
@@ -451,8 +610,8 @@ class CimaSalesMetrics {
 				<thead>
 					<tr>
 						<th>Canal</th>
-						<th class="text-right">Facturas</th>
-						<th class="text-right">Total</th>
+						<th class="text-right">Notas</th>
+						<th class="text-right">Vendido</th>
 						<th>%</th>
 					</tr>
 				</thead>
@@ -490,8 +649,8 @@ class CimaSalesMetrics {
 					<tr>
 						<th>Producto</th>
 						<th class="text-right">Cant.</th>
-						<th class="text-right">Facturas</th>
-						<th class="text-right">Total</th>
+						<th class="text-right">Notas</th>
+						<th class="text-right">Total Vendido</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -526,8 +685,8 @@ class CimaSalesMetrics {
 				<thead>
 					<tr>
 						<th>Cliente</th>
-						<th class="text-right">Facturas</th>
-						<th class="text-right">Total</th>
+						<th class="text-right">Notas</th>
+						<th class="text-right">Vendido</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -550,37 +709,99 @@ class CimaSalesMetrics {
 	}
 
 	renderInvoices(rows, cur) {
-		this.wrapper.find("#cm-invoices-count").text(`Mostrando ${rows.length} facturas recientes`);
+		this.wrapper.find("#cm-invoices-count").text(`${rows.length} ventas emitidas en este período`);
 		const tbody = this.wrapper.find("#cm-invoices-body");
 		if (!rows.length) {
-			tbody.html(`<tr><td colspan="10" class="text-center text-muted">Sin facturas para mostrar.</td></tr>`);
+			tbody.html(`<tr><td colspan="10" class="text-center text-muted">No se emitieron ventas en el rango seleccionado.</td></tr>`);
 			return;
 		}
 		tbody.html(
 			rows
 				.map((r) => {
 					const invCur = r.currency || cur;
-					const fiscalCls = r.ve_fiscal_status === "Timbrada" || r.ve_fiscal_status === "Simulada"
-						? "cima-badge-ok"
-						: "cima-badge-warn";
-					const casheaText = r.cashea_order_id
-						? `<span class="cima-badge-pill cima-badge-info">${frappe.utils.escape_html(r.cashea_status || "Cashea")}</span>`
-						: "-";
+					const docRoute = r.source_doctype === "Sales Invoice" ? "sales-invoice" : "delivery-note";
+					const estado = r.ve_ne_estado || "Pendiente";
+					const statusCls =
+						estado === "Pagada"
+							? "cima-badge-ok"
+							: estado === "Pago Parcial"
+								? "cima-badge-warn"
+								: "cima-badge-danger";
+					const sharedBadge = r.is_shared
+						? ` <span class="cima-badge-pill cima-badge-info">Compartida</span>`
+						: "";
+					const invoiceCell = r.invoice_name
+						? `<a href="/app/sales-invoice/${encodeURIComponent(r.invoice_name)}">${frappe.utils.escape_html(r.invoice_name)}</a>${
+								r.ve_numero_control ? `<div class="text-muted small">Ctrl: ${frappe.utils.escape_html(r.ve_numero_control)}</div>` : ""
+							}`
+						: `<span class="text-muted small">Sin factura aún</span>`;
 					return `
 						<tr>
-							<td><a href="/app/sales-invoice/${encodeURIComponent(r.name)}"><strong>${frappe.utils.escape_html(r.name)}</strong></a></td>
+							<td><a href="/app/${docRoute}/${encodeURIComponent(r.name)}"><strong>${frappe.utils.escape_html(r.name)}</strong></a></td>
 							<td>${frappe.utils.escape_html(r.posting_date)}</td>
 							<td>
-								<div>${frappe.utils.escape_html(r.seller_name)}</div>
-								<div class="text-muted small">${frappe.utils.escape_html(r.seller_user)}</div>
+								<div>${frappe.utils.escape_html(r.seller_name)}${sharedBadge}</div>
 							</td>
 							<td>${frappe.utils.escape_html(r.customer_name)}</td>
 							<td>${frappe.utils.escape_html(r.canal_venta)}</td>
-							<td><span class="cima-badge-pill ${fiscalCls}">${frappe.utils.escape_html(r.ve_fiscal_status)}</span></td>
-							<td>${frappe.utils.escape_html(r.ve_numero_control || "-")}</td>
-							<td>${casheaText}</td>
+							<td><span class="cima-badge-pill ${statusCls}">${frappe.utils.escape_html(estado)}</span></td>
 							<td class="text-right"><strong>${this.fmtMoney(r.grand_total, invCur)}</strong></td>
+							<td class="text-right">${this.fmtMoney(r.paid_amount, invCur)}</td>
 							<td class="text-right">${this.fmtMoney(r.outstanding_amount, invCur)}</td>
+							<td>${invoiceCell}</td>
+						</tr>
+					`;
+				})
+				.join("")
+		);
+	}
+
+	renderCollections(rows, cur) {
+		const mode = this.state.collection_filter || "all";
+		const filtered = rows.filter((r) => {
+			if (mode === "same_period") return r.origin_type === "same_period";
+			if (mode === "prior_period") return r.origin_type === "prior_period";
+			return true;
+		});
+		const sumFiltered = filtered.reduce((acc, r) => acc + Number(r.amount || 0), 0);
+		this.wrapper
+			.find("#cm-collections-count")
+			.text(`Mostrando ${filtered.length} de ${rows.length} pagos registrados — Subtotal vista: ${this.fmtMoney(sumFiltered, cur)}`);
+
+		const tbody = this.wrapper.find("#cm-collections-body");
+		if (!filtered.length) {
+			tbody.html(`<tr><td colspan="9" class="text-center text-muted">No hay pagos registrados para este filtro.</td></tr>`);
+			return;
+		}
+		tbody.html(
+			filtered
+				.map((r) => {
+					const payCur = r.currency || cur;
+					const docRoute = r.source_doctype === "Sales Invoice" ? "sales-invoice" : "delivery-note";
+					const originCls = r.is_same_period ? "cima-badge-ok" : "cima-badge-warn";
+					const daysHint = !r.is_same_period && r.days_to_pay > 0
+						? `<div class="text-muted small">+${r.days_to_pay} días después</div>`
+						: "";
+					const sharedBadge = r.is_shared
+						? ` <span class="cima-badge-pill cima-badge-info">Compartida</span>`
+						: "";
+					return `
+						<tr>
+							<td><strong>${frappe.utils.escape_html(r.paid_date)}</strong></td>
+							<td>
+								<a href="/app/${docRoute}/${encodeURIComponent(r.note_name)}"><strong>${frappe.utils.escape_html(r.note_name)}</strong></a>
+								${r.payment_entry ? `<div class="text-muted small">${frappe.utils.escape_html(r.payment_entry)}</div>` : ""}
+							</td>
+							<td>
+								<div>${frappe.utils.escape_html(r.sale_date)}</div>
+								${daysHint}
+							</td>
+							<td><span class="cima-badge-pill ${originCls}">${frappe.utils.escape_html(r.origin_label)}</span></td>
+							<td>${frappe.utils.escape_html(r.customer_name)}</td>
+							<td>${frappe.utils.escape_html(r.seller_name)}${sharedBadge}</td>
+							<td><strong>${frappe.utils.escape_html(r.method)}</strong></td>
+							<td>${frappe.utils.escape_html(r.reference || "-")}</td>
+							<td class="text-right"><strong style="color:#15803d;">${this.fmtMoney(r.amount, payCur)}</strong></td>
 						</tr>
 					`;
 				})
@@ -597,14 +818,18 @@ class CimaSalesMetrics {
 		const headers = [
 			"Usuario",
 			"Nombre",
-			"Facturas",
+			"Notas Emitidas",
 			"Items",
 			"Clientes Unicos",
-			"Total Vendido",
+			"Total Vendido (Periodo)",
 			"Participacion %",
+			"Cobrado (Ventas Periodo)",
+			"Pendiente (Ventas Periodo)",
+			"Ingresado Total (Caja)",
+			"Ingresado Mismo Periodo",
+			"Ingresado Cartera Anterior",
+			"Cantidad Pagos",
 			"Ticket Promedio",
-			"Cobrado",
-			"Por Cobrar",
 			"Timbradas",
 			"Cashea Cantidad",
 			"Cashea Total",
@@ -619,9 +844,13 @@ class CimaSalesMetrics {
 				r.unique_customers,
 				r.total_sales,
 				r.share_pct,
-				r.avg_ticket,
 				r.paid_amount,
 				r.outstanding_amount,
+				r.collected_total,
+				r.collected_same_period,
+				r.collected_prior_period,
+				r.collection_count,
+				r.avg_ticket,
 				r.fiscal_stamped_count,
 				r.cashea_count,
 				r.cashea_total,
@@ -632,7 +861,7 @@ class CimaSalesMetrics {
 		const url = URL.createObjectURL(blob);
 		const a = document.createElement("a");
 		a.href = url;
-		a.download = `ventas_por_usuario_${this.state.from_date || "inicio"}_${this.state.to_date || "hoy"}.csv`;
+		a.download = `ventas_e_ingresos_por_vendedor_${this.state.from_date || "inicio"}_${this.state.to_date || "hoy"}.csv`;
 		document.body.appendChild(a);
 		a.click();
 		document.body.removeChild(a);
