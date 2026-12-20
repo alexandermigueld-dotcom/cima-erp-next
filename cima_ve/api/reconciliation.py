@@ -297,8 +297,89 @@ def _fetch_reconciliation_receipts(
         """,
         params,
         as_dict=True,
-    )
-    return rows or []
+    ) or []
+
+    if not rows or not frappe.db.table_exists("Cima Payment Receipt Allocation"):
+        return rows, {}
+
+    rec_names = [r["name"] for r in rows if r.get("name")]
+    alloc_rows = frappe.db.sql(
+        """
+        SELECT
+            a.parent, a.delivery_note, a.allocated_amount_usd, a.sales_invoice, a.payment_entry,
+            pe.docstatus AS pe_docstatus
+        FROM `tabCima Payment Receipt Allocation` a
+        LEFT JOIN `tabPayment Entry` pe ON pe.name = a.payment_entry
+        WHERE a.parent IN %(parents)s
+        ORDER BY a.idx ASC
+        """,
+        {"parents": tuple(rec_names)},
+        as_dict=True,
+    ) or []
+
+    allocs_by_parent: dict[str, list[dict]] = {}
+    for a in alloc_rows:
+        allocs_by_parent.setdefault(a["parent"], []).append(a)
+
+    # Descartar defensivamente recibos huérfanos cuyos Payment Entries estén todos cancelados (docstatus=2)
+    valid_rows: list[dict] = []
+    dn_names: set[str] = set()
+    for r in rows:
+        r_allocs = allocs_by_parent.get(r["name"], [])
+        if r_allocs:
+            pe_statuses = [a.get("pe_docstatus") for a in r_allocs if a.get("payment_entry")]
+            if pe_statuses and all(int(st or 0) == 2 for st in pe_statuses):
+                continue
+            r["allocations"] = r_allocs
+            for a in r_allocs:
+                if a.get("delivery_note"):
+                    dn_names.add(str(a["delivery_note"]).strip())
+        else:
+            r["allocations"] = []
+            for part in str(r.get("delivery_notes_summary") or "").split(","):
+                p = part.strip()
+                if p:
+                    dn_names.add(p)
+        valid_rows.append(r)
+
+    # Buscar todos los recibos activos hermanos por Nota de Entrega (sin filtrar por banco/fecha)
+    # para mostrar siempre la relación completa de pagos mixtos (ej. $20 Efectivo USD + $31.50 Punto de Venta)
+    sibling_by_dn: dict[str, list[dict]] = {}
+    if dn_names:
+        sib_rows = frappe.db.sql(
+            """
+            SELECT
+                a.parent AS receipt,
+                a.delivery_note,
+                a.allocated_amount_usd,
+                a.payment_entry,
+                pe.docstatus AS pe_docstatus,
+                p.status,
+                p.destination_bank,
+                p.payment_method,
+                p.amount_usd,
+                p.amount_original,
+                p.currency_original,
+                p.receipt_date,
+                p.registered_at,
+                p.reference
+            FROM `tabCima Payment Receipt Allocation` a
+            INNER JOIN `tabCima Payment Receipt` p ON p.name = a.parent
+            LEFT JOIN `tabPayment Entry` pe ON pe.name = a.payment_entry
+            WHERE p.status = 'Activo' AND a.delivery_note IN %(dns)s
+            ORDER BY p.receipt_date ASC, p.registered_at ASC, p.name ASC
+            """,
+            {"dns": tuple(sorted(dn_names))},
+            as_dict=True,
+        ) or []
+        for s in sib_rows:
+            if s.get("payment_entry") and int(s.get("pe_docstatus") or 0) == 2:
+                continue
+            dn_key = str(s.get("delivery_note") or "").strip()
+            if dn_key:
+                sibling_by_dn.setdefault(dn_key, []).append(s)
+
+    return valid_rows, sibling_by_dn
 
 
 @whitelist()
@@ -313,7 +394,7 @@ def get_reconciliation_dashboard(
     """Devuelve el tablero de Conciliación Bancaria agrupado por banco receptor."""
     _require_reconciliation_access()
 
-    rows = _fetch_reconciliation_receipts(
+    rows, sibling_by_dn = _fetch_reconciliation_receipts(
         from_date=from_date,
         to_date=to_date,
         date_basis=date_basis,
@@ -321,7 +402,7 @@ def get_reconciliation_dashboard(
         status_filter=status_filter,
         search=search,
     )
-    summary = summarize_reconciliation_receipts(rows)
+    summary = summarize_reconciliation_receipts(rows, sibling_allocations_by_dn=sibling_by_dn)
     return {
         **summary,
         "config": {
@@ -542,7 +623,7 @@ def download_reconciliation_pdf(
 
     _require_reconciliation_access()
 
-    rows = _fetch_reconciliation_receipts(
+    rows, sibling_by_dn = _fetch_reconciliation_receipts(
         from_date=from_date,
         to_date=to_date,
         date_basis=date_basis,
@@ -550,7 +631,7 @@ def download_reconciliation_pdf(
         status_filter=status_filter,
         search=search,
     )
-    summary = summarize_reconciliation_receipts(rows)
+    summary = summarize_reconciliation_receipts(rows, sibling_allocations_by_dn=sibling_by_dn)
     html_doc = build_reconciliation_pdf_html(
         summary,
         date_from=from_date,
@@ -577,7 +658,7 @@ def download_reconciliation_csv(
 
     _require_reconciliation_access()
 
-    rows = _fetch_reconciliation_receipts(
+    rows, sibling_by_dn = _fetch_reconciliation_receipts(
         from_date=from_date,
         to_date=to_date,
         date_basis=date_basis,
@@ -585,7 +666,7 @@ def download_reconciliation_csv(
         status_filter=status_filter,
         search=search,
     )
-    summary = summarize_reconciliation_receipts(rows)
+    summary = summarize_reconciliation_receipts(rows, sibling_allocations_by_dn=sibling_by_dn)
     csv_text = build_reconciliation_csv(summary["receipts"])
     frappe.local.response.filename = f"Conciliacion_Bancaria_{from_date or 'inicio'}_{to_date or 'hoy'}.csv"
     frappe.local.response.filecontent = csv_text.encode("utf-8")

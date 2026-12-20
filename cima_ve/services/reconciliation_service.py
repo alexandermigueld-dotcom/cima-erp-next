@@ -309,8 +309,147 @@ def extract_payment_capture_with_ai(
     raise ValueError(f"Proveedor de IA no soportado para lectura de comprobantes: {provider}")
 
 
-def summarize_reconciliation_receipts(receipts: list[dict]) -> dict:
-    """Agrupa ingresos por Banco Receptor, detecta referencias duplicadas y calcula subtotales en USD y VES."""
+def _extract_receipt_dn_names(receipt: dict) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for a in receipt.get("allocations") or []:
+        dn = str(a.get("delivery_note") or "").strip()
+        if dn and dn not in seen:
+            seen.add(dn)
+            names.append(dn)
+    if not names:
+        raw = str(receipt.get("delivery_notes_summary") or "")
+        for part in raw.split(","):
+            dn = part.strip()
+            if dn and dn not in seen:
+                seen.add(dn)
+                names.append(dn)
+    return names
+
+
+def _format_split_part_label(part: dict) -> str:
+    bank = str(part.get("destination_bank") or part.get("payment_method") or "Otro").strip()
+    usd = round(float(part.get("allocated_amount_usd") or part.get("amount_usd") or 0.0), 2)
+    curr = str(part.get("currency_original") or "USD").strip().upper()
+    orig = round(float(part.get("amount_original") or 0.0), 2)
+    if curr == "VES" and orig > 0:
+        return f"${usd:,.2f} (Bs. {orig:,.2f}) {bank}"
+    return f"${usd:,.2f} {bank}"
+
+
+def annotate_split_payment_receipts(
+    receipts: list[dict],
+    sibling_allocations_by_dn: dict[str, list[dict]] | None = None,
+) -> list[dict]:
+    """Detecta notas pagadas en varias partes / métodos (pagos mixtos, ej. $20 Efectivo USD + $31.50 Punto de Venta)
+    y adjunta a cada recibo la relación completa para conciliación clara sin duplicar montos."""
+    # Construir mapa dn -> lista de recibos activos participantes
+    by_dn: dict[str, list[dict]] = {}
+    if sibling_allocations_by_dn:
+        for dn, rows in sibling_allocations_by_dn.items():
+            clean_dn = str(dn or "").strip()
+            if not clean_dn:
+                continue
+            by_dn[clean_dn] = [dict(x) for x in (rows or []) if (x.get("status") or "Activo") != "Anulado"]
+    else:
+        for r in receipts or []:
+            if (r.get("status") or "Activo") == "Anulado":
+                continue
+            bank = normalize_destination_bank(r.get("destination_bank") or "", r.get("payment_method") or "") or "Sin banco asignado"
+            alloc_map = {
+                str(a.get("delivery_note") or "").strip(): round(float(a.get("allocated_amount_usd") or 0.0), 2)
+                for a in (r.get("allocations") or [])
+                if a.get("delivery_note")
+            }
+            for dn in _extract_receipt_dn_names(r):
+                by_dn.setdefault(dn, []).append(
+                    {
+                        "receipt": str(r.get("name") or ""),
+                        "delivery_note": dn,
+                        "destination_bank": bank,
+                        "payment_method": str(r.get("payment_method") or ""),
+                        "allocated_amount_usd": alloc_map.get(dn) or round(float(r.get("amount_usd") or 0.0), 2),
+                        "amount_usd": round(float(r.get("amount_usd") or 0.0), 2),
+                        "amount_original": round(float(r.get("amount_original") or 0.0), 2),
+                        "currency_original": str(r.get("currency_original") or "USD").upper(),
+                        "receipt_date": str(r.get("receipt_date") or ""),
+                        "registered_at": str(r.get("registered_at") or ""),
+                        "reference": str(r.get("reference") or ""),
+                        "status": str(r.get("status") or "Activo"),
+                    }
+                )
+
+    for r in receipts or []:
+        r["is_split_payment"] = False
+        r["split_part_index"] = 0
+        r["split_parts_count"] = 1
+        r["split_note_name"] = ""
+        r["split_note_total_usd"] = 0.0
+        r["split_payment_parts"] = []
+        r["split_payment_summary"] = ""
+
+        rec_name = str(r.get("name") or "").strip()
+        dn_names = _extract_receipt_dn_names(r)
+        for dn in dn_names:
+            raw_parts = by_dn.get(dn) or []
+            # Deduplicar por recibo (por si hubiera 2 filas para el mismo recibo/nota)
+            dedup: dict[str, dict] = {}
+            for p in raw_parts:
+                pkey = str(p.get("receipt") or p.get("parent") or p.get("name") or "").strip()
+                if not pkey:
+                    continue
+                norm_bank = normalize_destination_bank(p.get("destination_bank") or "", p.get("payment_method") or "") or "Sin banco asignado"
+                if pkey not in dedup:
+                    dedup[pkey] = {
+                        "receipt": pkey,
+                        "destination_bank": norm_bank,
+                        "payment_method": str(p.get("payment_method") or ""),
+                        "allocated_amount_usd": round(float(p.get("allocated_amount_usd") or p.get("amount_usd") or 0.0), 2),
+                        "amount_original": round(float(p.get("amount_original") or 0.0), 2),
+                        "currency_original": str(p.get("currency_original") or "USD").upper(),
+                        "receipt_date": str(p.get("receipt_date") or ""),
+                        "registered_at": str(p.get("registered_at") or ""),
+                        "reference": str(p.get("reference") or ""),
+                    }
+                else:
+                    dedup[pkey]["allocated_amount_usd"] = round(
+                        dedup[pkey]["allocated_amount_usd"] + float(p.get("allocated_amount_usd") or 0.0), 2
+                    )
+            if len(dedup) < 2:
+                continue
+
+            ordered = sorted(
+                dedup.values(),
+                key=lambda x: (str(x.get("receipt_date") or ""), str(x.get("registered_at") or ""), str(x.get("receipt") or "")),
+            )
+            total_note_usd = round(sum(float(x["allocated_amount_usd"] or 0.0) for x in ordered), 2)
+            part_idx = 0
+            parts_payload: list[dict] = []
+            labels: list[str] = []
+            for idx, part in enumerate(ordered, start=1):
+                is_current = bool(rec_name and part["receipt"] == rec_name)
+                if is_current:
+                    part_idx = idx
+                parts_payload.append({**part, "is_current": is_current, "part_index": idx})
+                labels.append(_format_split_part_label(part))
+
+            r["is_split_payment"] = True
+            r["split_part_index"] = part_idx or 1
+            r["split_parts_count"] = len(ordered)
+            r["split_note_name"] = dn
+            r["split_note_total_usd"] = total_note_usd
+            r["split_payment_parts"] = parts_payload
+            r["split_payment_summary"] = f"Pago mixto {dn} (Total ${total_note_usd:,.2f}): " + " + ".join(labels)
+            break
+
+    return receipts
+
+
+def summarize_reconciliation_receipts(
+    receipts: list[dict],
+    sibling_allocations_by_dn: dict[str, list[dict]] | None = None,
+) -> dict:
+    """Agrupa ingresos por Banco Receptor, detecta referencias duplicadas, relaciona pagos mixtos y calcula subtotales en USD y VES."""
     ref_counts: dict[str, int] = {}
     active_receipts: list[dict] = []
     for r in receipts or []:
@@ -325,6 +464,8 @@ def summarize_reconciliation_receipts(receipts: list[dict]) -> dict:
         if ref_clean and not is_cash:
             ref_counts[ref_clean] = ref_counts.get(ref_clean, 0) + 1
         active_receipts.append(item)
+
+    annotate_split_payment_receipts(active_receipts, sibling_allocations_by_dn=sibling_allocations_by_dn)
 
     bank_order = {b: idx for idx, b in enumerate(DESTINATION_BANKS)}
     by_bank_map: dict[str, dict] = {}
@@ -431,6 +572,11 @@ def build_reconciliation_pdf_html(
             chk = "☑" if int(r.get("reconciled") or 0) else "☐"
             dup_tag = " <strong style='color:#dc2626;'>[DUP]</strong>" if r.get("is_duplicate_reference") else ""
             reg_str = str(r.get("registered_at") or "")[:16]
+            split_tag = (
+                f"<br><span style='color:#0369a1;font-size:9.5px;font-weight:700;'>🔀 {esc(str(r.get('split_payment_summary') or ''))}</span>"
+                if r.get("is_split_payment") and r.get("split_payment_summary")
+                else ""
+            )
             rows_html.append(
                 f"<tr>"
                 f"<td style='text-align:center;font-size:14px;'>{chk}</td>"
@@ -438,7 +584,7 @@ def build_reconciliation_pdf_html(
                 f"<td><strong>{esc(str(r.get('reference') or '—'))}</strong>{dup_tag}<br><span style='color:#64748b;font-size:10px;'>{esc(str(r.get('sender_bank') or r.get('payment_method') or ''))}</span></td>"
                 f"<td style='text-align:right;'>{amt_cell}</td>"
                 f"<td>{esc(str(r.get('customer_name') or r.get('customer') or ''))}<br><span style='color:#64748b;font-size:10px;'>Vend: {esc(str(r.get('seller_name') or r.get('seller_user') or ''))}</span></td>"
-                f"<td style='font-size:10px;'>{esc(str(r.get('delivery_notes_summary') or ''))}</td>"
+                f"<td style='font-size:10px;'>{esc(str(r.get('delivery_notes_summary') or ''))}{split_tag}</td>"
                 f"</tr>"
             )
         ves_sub = f" · <strong>Bs. {float(b.get('total_ves') or 0):,.2f}</strong>" if float(b.get("total_ves") or 0) > 0 else ""
@@ -498,6 +644,7 @@ def build_reconciliation_csv(receipts: list[dict]) -> str:
         "Cliente",
         "Vendedor",
         "Notas de Entrega",
+        "Desglose Pago Mixto",
         "Verificado Vendedor",
         "Leido IA",
         "Conciliado Banco",
@@ -521,6 +668,7 @@ def build_reconciliation_csv(receipts: list[dict]) -> str:
             r.get("customer_name") or r.get("customer") or "",
             r.get("seller_name") or r.get("seller_user") or "",
             r.get("delivery_notes_summary") or "",
+            r.get("split_payment_summary") or "",
             "SI" if int(r.get("seller_verified") or 0) else "NO",
             "SI" if int(r.get("ai_extracted") or 0) else "NO",
             "SI" if int(r.get("reconciled") or 0) else "NO",

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import html
-from datetime import date
+from datetime import date, datetime
 
 from cima_ve.services.delivery_note_service import (
     allocate_amount_by_shares,
@@ -26,9 +26,11 @@ ADVANCE_CATEGORIES = (
 )
 
 
-def _to_iso_date(value: str | date | None) -> str:
+def _to_iso_date(value: str | date | datetime | None) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
     if isinstance(value, date):
-        return value.isoformat()
+        return value.isoformat()[:10]
     raw = str(value or "").strip()
     if not raw:
         return ""
