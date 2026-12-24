@@ -752,6 +752,18 @@
   "read_only": 1
  },
  {
+  "doctype": "Custom Field",
+  "dt": "Delivery Note",
+  "fieldname": "ve_ne_recordatorios_enviados",
+  "fieldtype": "Small Text",
+  "hidden": 1,
+  "insert_after": "ve_ne_monto_pagado_bs",
+  "label": "Recordatorios de Vencimiento Enviados (JSON)",
+  "module": "Cima VE",
+  "name": "Delivery Note-ve_ne_recordatorios_enviados",
+  "read_only": 1
+ },
+ {
   "default": "Tienda / Detal",
   "doctype": "Custom Field",
   "dt": "Sales Invoice",

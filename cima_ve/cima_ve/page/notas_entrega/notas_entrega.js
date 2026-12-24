@@ -182,6 +182,11 @@ class CimaNotasEntrega {
 			if (client) this.openAttachProofDialog(client, dnName);
 		});
 
+		root.on("click", "[data-remind-dn]", (e) => {
+			const dnName = $(e.currentTarget).attr("data-remind-dn");
+			if (dnName) this.openCreditReminderDialog(dnName);
+		});
+
 		root.on("click", "[data-show-all-client]", (e) => {
 			const custName = $(e.currentTarget).attr("data-show-all-client") || "";
 			this.filters.status = "";
@@ -423,6 +428,7 @@ class CimaNotasEntrega {
 						if (noteProofLink) resolutionHtml += `<div class="small">${noteProofLink}</div>`;
 
 						const isPaidOrPartial = n.ve_ne_estado === "Pagada" || n.ve_ne_estado === "Pago Parcial";
+						const isPendingOrPartial = n.ve_ne_estado === "Pendiente" || n.ve_ne_estado === "Pago Parcial";
 						const canWarranty = Boolean(cfg.can_process_warranty || isAdmin) && n.ve_ne_estado !== "Cancelada";
 						const canShareSellers = Boolean(cfg.can_edit_shared_sellers || isAdmin) && n.ve_ne_estado !== "Cancelada";
 						const canRevert = isAdmin && n.ve_ne_estado !== "Cancelada";
@@ -430,6 +436,7 @@ class CimaNotasEntrega {
 						const actionsHtml = `
 							<div class="cima-ne-actions">
 								<button type="button" class="btn btn-xs btn-default" data-doc-dn="${frappe.utils.escape_html(n.name)}" title="Generar documento imprimible">📄 Documento</button>
+								${isPendingOrPartial ? `<button type="button" class="btn btn-xs btn-default" data-remind-dn="${frappe.utils.escape_html(n.name)}" title="Enviar recordatorio de pago por WhatsApp y Correo">🔔 Recordar</button>` : ""}
 								${canWarranty ? `<button type="button" class="btn btn-xs btn-info" data-warranty-dn="${frappe.utils.escape_html(n.name)}" title="Registrar cambio por garantía (mueve unidad dañada a Garantías / Defectuosos y descuenta el reemplazo sin afectar pagos ni comisiones)">🔁 Garantía</button>` : ""}
 								${canShareSellers ? `<button type="button" class="btn btn-xs btn-default" data-share-dn="${frappe.utils.escape_html(n.name)}" title="Compartir esta venta entre 2 vendedores o ajustar su % de comisión">🤝 Compartir</button>` : ""}
 								${isPaidOrPartial ? `<button type="button" class="btn btn-xs btn-default" data-attach-proof-dn="${frappe.utils.escape_html(n.name)}" title="Adjuntar o cambiar captura de pago">📎 Capture</button>` : ""}
@@ -1828,6 +1835,123 @@ class CimaNotasEntrega {
 					],
 					primary_action_label: "Cerrar",
 					primary_action: () => d.hide(),
+				});
+				d.show();
+			},
+		});
+	}
+
+	openCreditReminderDialog(dnName) {
+		frappe.call({
+			method: "cima_ve.api.delivery_notes.get_credit_due_reminder_preview",
+			args: { delivery_note: dnName },
+			freeze: true,
+			freeze_message: "Preparando recordatorio de pago...",
+			callback: (r) => {
+				const info = r.message;
+				if (!info) return;
+				const sentKeys = Object.keys(info.sent_log || {});
+				const sentHistoryHtml = sentKeys.length
+					? `<div class="small text-muted mt-2"><strong>Historial enviado:</strong> ${sentKeys
+							.map((k) => {
+								const entry = info.sent_log[k] || {};
+								const ch = [entry.whatsapp_sent ? "WA" : "", entry.email_sent ? "Email" : ""].filter(Boolean).join("+") || "OK";
+								return `<span class="label label-default" style="margin-right:4px;">${frappe.utils.escape_html(k)} (${frappe.utils.escape_html(ch)})</span>`;
+							})
+							.join("")}</div>`
+					: `<div class="small text-muted mt-2">Aún no se han enviado recordatorios para esta nota.</div>`;
+
+				const d = new frappe.ui.Dialog({
+					title: `🔔 Recordatorio de Pago — ${info.customer_name} (${dnName})`,
+					size: "large",
+					fields: [
+						{
+							fieldtype: "HTML",
+							fieldname: "meta_banner",
+							options: `
+								<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:12.5px;">
+									<div><strong>Estado vencimiento:</strong> ${frappe.utils.escape_html(info.milestone_label || "")} · <strong>Vence:</strong> ${frappe.utils.escape_html(info.due_date || "Sin fecha")} · <strong>Saldo pendiente:</strong> $${Number(info.remaining_usd || 0).toFixed(2)}</div>
+									<div class="small text-muted mt-1">Recordatorios automáticos activos todos los días a las 9:00 AM en los hitos: <strong>-5, -2, -1, 0, +3 y +5 días</strong> respecto al vencimiento.</div>
+									${sentHistoryHtml}
+								</div>
+							`,
+						},
+						{
+							label: "Teléfono WhatsApp del Cliente (ej. +584141234567)",
+							fieldname: "customer_phone",
+							fieldtype: "Data",
+							default: info.client_phone || "",
+						},
+						{
+							label: "Correo Electrónico del Cliente",
+							fieldname: "customer_email",
+							fieldtype: "Data",
+							default: info.client_email || "",
+						},
+						{
+							label: "Enviar por WhatsApp (automático vía Webhook)",
+							fieldname: "send_whatsapp",
+							fieldtype: "Check",
+							default: info.webhook_configured ? 1 : 0,
+						},
+						{
+							label: "Enviar por Correo Electrónico (con PDF adjunto)",
+							fieldname: "send_email",
+							fieldtype: "Check",
+							default: 1,
+						},
+						{
+							fieldtype: "HTML",
+							fieldname: "msg_preview",
+							options: `
+								<div class="mt-2">
+									<label class="control-label small">Vista previa del mensaje</label>
+									<pre style="white-space:pre-wrap;font-family:inherit;font-size:12px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:10px;max-height:230px;overflow:auto;margin-bottom:0;">${frappe.utils.escape_html(info.whatsapp_text || "")}</pre>
+								</div>
+							`,
+						},
+					],
+					primary_action_label: "🔔 Enviar Recordatorio Ahora",
+					primary_action: (vals) => {
+						if (!vals.send_email && !vals.send_whatsapp) {
+							frappe.msgprint("Selecciona al menos un canal (WhatsApp o Correo) para enviar.");
+							return;
+						}
+						frappe.call({
+							method: "cima_ve.api.delivery_notes.send_credit_due_reminder_manual",
+							args: {
+								delivery_note: dnName,
+								customer_phone: vals.customer_phone || "",
+								customer_email: vals.customer_email || "",
+								send_email: vals.send_email ? 1 : 0,
+								send_whatsapp: vals.send_whatsapp ? 1 : 0,
+							},
+							freeze: true,
+							freeze_message: "Enviando recordatorio al cliente...",
+							callback: (res) => {
+								const out = res.message || {};
+								const summary = [
+									out.whatsapp_sent ? "✅ WhatsApp enviado" : (vals.send_whatsapp ? "⚠️ WhatsApp no enviado (verifica teléfono/webhook)" : ""),
+									out.email_sent ? "✅ Correo enviado con PDF" : (vals.send_email ? "⚠️ Correo no enviado (verifica email)" : ""),
+								]
+									.filter(Boolean)
+									.join(" · ");
+								frappe.show_alert({ message: summary || "Proceso completado.", indicator: (out.whatsapp_sent || out.email_sent) ? "green" : "orange" });
+								d.hide();
+							},
+						});
+					},
+					secondary_action_label: "📲 Abrir en WhatsApp",
+					secondary_action: () => {
+						const rawPhone = String(d.get_value("customer_phone") || info.client_phone || "").replace(/\D+/g, "");
+						const normDigits = rawPhone.length === 11 && rawPhone.startsWith("0") ? "58" + rawPhone.slice(1) : rawPhone;
+						if (!normDigits) {
+							frappe.msgprint("Ingresa primero el número de WhatsApp del cliente.");
+							return;
+						}
+						const waUrl = `https://wa.me/${normDigits}?text=${encodeURIComponent(info.whatsapp_text || "")}`;
+						window.open(waUrl, "_blank", "noopener");
+					},
 				});
 				d.show();
 			},
