@@ -61,5 +61,8 @@ scheduler_events = {
         "0 8 * * 1": [
             "cima_ve.tasks.send_monday_overdue_delivery_notes_alert",
         ],
+        "0 9 * * *": [
+            "cima_ve.tasks.send_daily_credit_due_reminders",
+        ],
     },
 }

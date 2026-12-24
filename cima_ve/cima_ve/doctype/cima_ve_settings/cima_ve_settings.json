@@ -37,6 +37,10 @@
   "notify_order_email",
   "overdue_dn_weekly_alerts_enabled",
   "overdue_dn_alert_emails",
+  "credit_due_reminders_enabled",
+  "credit_due_reminder_days",
+  "credit_due_reminder_send_whatsapp",
+  "credit_due_reminder_send_email",
   "notify_whatsapp_number",
   "whatsapp_webhook_url",
   "whatsapp_api_token",
@@ -263,6 +267,34 @@
    "fieldname": "overdue_dn_alert_emails",
    "fieldtype": "Data",
    "label": "Correos para Reporte de Notas Vencidas (Lunes)"
+  },
+  {
+   "default": "1",
+   "description": "Envía automáticamente cada mañana (9:00 AM) recordatorios por WhatsApp y correo a los clientes con facturas/Notas de Entrega a crédito en los hitos configurados.",
+   "fieldname": "credit_due_reminders_enabled",
+   "fieldtype": "Check",
+   "label": "Enviar Recordatorios Automáticos de Vencimiento a Clientes (WhatsApp + Correo)"
+  },
+  {
+   "default": "-5, -2, -1, 0, 3, 5",
+   "description": "Días respecto a la fecha de vencimiento separados por coma: negativos = días antes (-5, -2, -1), 0 = día de vencimiento, positivos = días después de vencida (3, 5).",
+   "fieldname": "credit_due_reminder_days",
+   "fieldtype": "Data",
+   "label": "Días de Recordatorio de Vencimiento"
+  },
+  {
+   "default": "1",
+   "description": "Envía el recordatorio al teléfono WhatsApp del cliente usando el Webhook configurado.",
+   "fieldname": "credit_due_reminder_send_whatsapp",
+   "fieldtype": "Check",
+   "label": "Enviar Recordatorio de Vencimiento por WhatsApp"
+  },
+  {
+   "default": "1",
+   "description": "Envía el recordatorio al correo electrónico del cliente con el PDF de la Nota de Entrega adjunto.",
+   "fieldname": "credit_due_reminder_send_email",
+   "fieldtype": "Check",
+   "label": "Enviar Recordatorio de Vencimiento por Correo"
   },
   {
    "default": "+584243472198",

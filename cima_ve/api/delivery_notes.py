@@ -3808,3 +3808,166 @@ def _mark_delivery_note_paid_impl(
         "apply_igtf": igtf_flag,
         "payment_history": history_list,
     }
+
+
+@whitelist()
+def preview_credit_due_reminders(reference_date: str = "") -> dict:
+    """Vista previa (solo admin, sin enviar nada) de los recordatorios de vencimiento que dispararían en la fecha indicada."""
+    import frappe
+    from cima_ve.tasks import send_daily_credit_due_reminders
+
+    frappe.only_for("System Manager")
+    return send_daily_credit_due_reminders(reference_date=reference_date, dry_run=True, force=True)
+
+
+@whitelist()
+def get_credit_due_reminder_preview(delivery_note: str) -> dict:
+    """Devuelve datos de contacto, vista previa del mensaje y enlace wa.me para recordar pago de una Nota de Entrega a crédito."""
+    import frappe
+    from datetime import date
+    from frappe.utils import today
+    from cima_ve.services.credit_reminders_service import (
+        build_credit_due_reminder_payload,
+        compute_note_remaining_usd,
+        normalize_whatsapp_phone,
+        parse_sent_reminders_log,
+    )
+    from cima_ve.tasks import _get_credit_reminder_settings
+
+    if not frappe.session.user or frappe.session.user == "Guest":
+        frappe.throw("Debes iniciar sesión.", frappe.PermissionError)
+
+    dn = frappe.get_doc("Delivery Note", delivery_note)
+    if dn.docstatus != 1 or (getattr(dn, "ve_ne_estado", "") or "") in ("Pagada", "Cancelada"):
+        frappe.throw("Solo se pueden enviar recordatorios para Notas de Entrega activas con saldo pendiente.")
+
+    note_dict = {
+        "grand_total": getattr(dn, "grand_total", 0),
+        "net_total": getattr(dn, "net_total", 0),
+        "ve_ne_monto_total": getattr(dn, "ve_ne_monto_total", 0),
+        "ve_ne_monto_pagado": getattr(dn, "ve_ne_monto_pagado", 0),
+        "ve_ne_saldo_pendiente": getattr(dn, "ve_ne_saldo_pendiente", 0),
+    }
+    total_usd, paid_usd, remaining_usd = compute_note_remaining_usd(note_dict)
+    due_str = str(getattr(dn, "ve_ne_fecha_vencimiento", "") or "")[:10]
+    today_obj = date.fromisoformat(str(today())[:10])
+    try:
+        due_obj = date.fromisoformat(due_str) if due_str else today_obj
+    except ValueError:
+        due_obj = today_obj
+    offset_days = (today_obj - due_obj).days
+
+    settings = frappe.get_single("Cima VE Settings")
+    cfg = _get_credit_reminder_settings(settings)
+    fx = _get_exchange_rate_snapshot()
+    bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+
+    client_email = (
+        str(getattr(dn, "ve_ne_cliente_email", "") or "").strip()
+        or _resolve_customer_email(dn.customer)
+        or ""
+    ).strip()
+    client_phone = normalize_whatsapp_phone(
+        str(getattr(dn, "ve_ne_cliente_telefono", "") or "").strip()
+        or _resolve_customer_phone(dn.customer)
+        or ""
+    )
+    payload = build_credit_due_reminder_payload(
+        delivery_note=dn.name,
+        customer_name=getattr(dn, "customer_name", None) or dn.customer,
+        posting_date=str(getattr(dn, "posting_date", "") or "")[:10],
+        due_date=due_str or str(today())[:10],
+        total_usd=total_usd,
+        paid_usd=paid_usd,
+        remaining_usd=remaining_usd,
+        offset_days=offset_days,
+        bs_rate=bs_rate,
+        customer_phone=client_phone,
+        store_whatsapp=cfg["store_whatsapp"],
+        payment_info=cfg["payment_info"],
+    )
+    sent_log = (
+        parse_sent_reminders_log(getattr(dn, "ve_ne_recordatorios_enviados", ""))
+        if dn.meta.has_field("ve_ne_recordatorios_enviados")
+        else {}
+    )
+    return {
+        "ok": True,
+        "delivery_note": dn.name,
+        "customer": dn.customer,
+        "customer_name": getattr(dn, "customer_name", None) or dn.customer,
+        "due_date": due_str,
+        "offset_days": offset_days,
+        "remaining_usd": remaining_usd,
+        "client_email": client_email,
+        "client_phone": client_phone,
+        "webhook_configured": bool(cfg["webhook_url"]),
+        "sent_log": sent_log,
+        **payload,
+    }
+
+
+@whitelist()
+def send_credit_due_reminder_manual(
+    delivery_note: str,
+    customer_email: str = "",
+    customer_phone: str = "",
+    send_email: int | bool = 1,
+    send_whatsapp: int | bool = 1,
+) -> dict:
+    """Envía manualmente un recordatorio de pago por WhatsApp y/o correo electrónico al cliente."""
+    import frappe
+    from datetime import date
+    from frappe.utils import today
+    from cima_ve.services.credit_reminders_service import normalize_whatsapp_phone
+    from cima_ve.tasks import _dispatch_credit_reminder_for_note, _get_credit_reminder_settings
+
+    if not frappe.session.user or frappe.session.user == "Guest":
+        frappe.throw("Debes iniciar sesión.", frappe.PermissionError)
+
+    dn = frappe.get_doc("Delivery Note", delivery_note)
+    if dn.docstatus != 1 or (getattr(dn, "ve_ne_estado", "") or "") in ("Pagada", "Cancelada"):
+        frappe.throw("Solo se pueden enviar recordatorios para Notas de Entrega activas con saldo pendiente.")
+
+    clean_email = (customer_email or "").strip()
+    clean_phone = normalize_whatsapp_phone(customer_phone)
+    if clean_email and dn.meta.has_field("ve_ne_cliente_email"):
+        dn.db_set("ve_ne_cliente_email", clean_email, update_modified=False)
+    if clean_phone and dn.meta.has_field("ve_ne_cliente_telefono"):
+        dn.db_set("ve_ne_cliente_telefono", clean_phone, update_modified=False)
+    # También completar teléfono/correo en ficha del Cliente si estaban vacíos para futuros recordatorios automáticos
+    if dn.customer:
+        if clean_phone and not (frappe.db.get_value("Customer", dn.customer, "mobile_no") or "").strip():
+            frappe.db.set_value("Customer", dn.customer, "mobile_no", clean_phone, update_modified=False)
+        if clean_email and "@" in clean_email and not (frappe.db.get_value("Customer", dn.customer, "email_id") or "").strip():
+            frappe.db.set_value("Customer", dn.customer, "email_id", clean_email, update_modified=False)
+
+    due_str = str(getattr(dn, "ve_ne_fecha_vencimiento", "") or "")[:10]
+    today_obj = date.fromisoformat(str(today())[:10])
+    try:
+        due_obj = date.fromisoformat(due_str) if due_str else today_obj
+    except ValueError:
+        due_obj = today_obj
+    offset_days = (today_obj - due_obj).days
+
+    settings = frappe.get_single("Cima VE Settings")
+    cfg = _get_credit_reminder_settings(settings)
+    fx = _get_exchange_rate_snapshot()
+    bs_rate = float(fx.get("adjusted_rate") or fx.get("bcv_rate") or 0.0)
+
+    email_flag = bool(int(send_email)) if isinstance(send_email, (int, str)) else bool(send_email)
+    wa_flag = bool(int(send_whatsapp)) if isinstance(send_whatsapp, (int, str)) else bool(send_whatsapp)
+
+    res = _dispatch_credit_reminder_for_note(
+        dn,
+        offset_days=offset_days,
+        cfg=cfg,
+        bs_rate=bs_rate,
+        override_email=clean_email,
+        override_phone=clean_phone,
+        send_email=email_flag,
+        send_whatsapp=wa_flag,
+        record_milestone=True,
+        milestone_key_override=f"manual:{str(today())[:10]}",
+    )
+    return {"ok": True, **res}
